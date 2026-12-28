@@ -18,7 +18,8 @@ import io.github.libxposed.api.XposedInterface.Invoker;
 public final class EdgeModule extends XposedModule {
     private static final String DETECTOR =
             "com.oplus.systemui.navigationbar.gesture.sidegesture.SideGestureDetector";
-    private boolean host, installed, disabled;
+    private boolean host, installed;
+    private volatile boolean disabled;
     private Field context, displaySize;
     private Method shouldRespond, displayId;
     private Field backEnabled, quickstepDisabled, excluded, pip, monitorCompat, inputMonitor;
@@ -176,6 +177,7 @@ public final class EdgeModule extends XposedModule {
         private Zoom.Config snapshot;
         private Swipe swipe;
         private StripView panel;
+        private MoreMenu menu;
         private Context window;
         private float density, downX, downY;
         private int pointerId, deviceId;
@@ -192,6 +194,7 @@ public final class EdgeModule extends XposedModule {
             app.getContentResolver().registerContentObserver(ConfigProvider.URI, false, new ContentObserver(handler) {
                 @Override public void onChange(boolean self) { suspend(); zoom.config = null; zoom.refresh(); }
             });
+            registerDiagnostics();
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
             filter.addAction(Intent.ACTION_USER_UNLOCKED);
@@ -202,7 +205,7 @@ public final class EdgeModule extends XposedModule {
             app.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) {
                     if (Intent.ACTION_CLOSE_SYSTEM_DIALOGS.equals(i.getAction())) {
-                        if (waiting) clear();
+                        if (waiting || menu != null) clear();
                         return;
                     }
                     if (Intent.ACTION_USER_PRESENT.equals(i.getAction()) || Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
@@ -227,6 +230,31 @@ public final class EdgeModule extends XposedModule {
                     if (!disabled && zoom.config==null && zoom.unlocked()) zoom.refresh();
                 },2500);
             }
+        }
+
+        // Keep the probe independent of selection updates and off the gesture thread.
+        private void registerDiagnostics() {
+            try {
+                ContentResolver resolver = app.getContentResolver();
+                resolver.registerContentObserver(ConfigProvider.PROBE, true, new ContentObserver(zoom.worker) {
+                    @Override public void onChange(boolean self, android.net.Uri uri) {
+                        if (uri == null || uri.getPathSegments().size() != 2) return;
+                        try {
+                            Bundle reply = new Bundle();
+                            reply.putString("framework", getFrameworkName() + " " + getFrameworkVersion());
+                            reply.putInt("api", getApiVersion());
+                            reply.putString("module", BuildConfig.VERSION_NAME);
+                            reply.putBoolean("ready", !disabled && claimPointers != null);
+                            Zoom.Config config = zoom.config;
+                            int slots = 0;
+                            if (config != null) for (Zoom.Entry app : config.apps())
+                                if (!BuildConfig.APPLICATION_ID.equals(app.pkg())) slots++;
+                            reply.putInt("slots", slots);
+                            resolver.call(ConfigProvider.PROBE, ConfigProvider.REPORT, uri.getLastPathSegment(), reply);
+                        } catch (RuntimeException e) { Log.w(Zoom.TAG, "Scope probe unavailable", e); }
+                    }
+                });
+            } catch (RuntimeException e) { Log.w(Zoom.TAG, "Scope observer unavailable", e); }
         }
 
         void suspend() {
@@ -261,7 +289,7 @@ public final class EdgeModule extends XposedModule {
         // A ColorOS edge-swipe channel may receive only the navigation insets.
         // Ignore everything outside the unused part of each enabled corner.
         private void onInterior(MotionEvent e) {
-            if (disabled || unavailable || corners==null || zoom.config==null) return;
+            if (disabled || unavailable || corners==null || zoom.config==null || menu!=null) return;
             try {
                 if (waiting) { observeNavigation(e); return; }
                 if (e.getActionMasked()==MotionEvent.ACTION_DOWN) {
@@ -314,6 +342,7 @@ public final class EdgeModule extends XposedModule {
         }
 
         void observe(Object target, MotionEvent e, Map<?, ?> map) throws ReflectiveOperationException {
+            if (menu!=null) return;
             int action = e.getActionMasked();
             if (waiting) { if (target==primary) observeNavigation(e); return; }
             if (map!=null && interior && e.getDownTime()==downTime) return;
@@ -427,17 +456,38 @@ public final class EdgeModule extends XposedModule {
             if (panel==null) return;
             try {
                 Zoom.Config config=snapshot;
+                Swipe origin=swipe;
                 boolean launch=index>=0 && config==zoom.config && !policy.blocked(config,swipe);
-                panel.dismiss();
+                String id=launch ? config.apps().get(index).pkg() : null;
+                if (BuildConfig.APPLICATION_ID.equals(id) || SidebarTool.find(id)!=null) panel.close();
+                else panel.dismiss();
                 panel=null;
                 clear();
                 Log.i(Zoom.TAG,"Selected slot="+index);
-                if (launch) zoom.launch(config, config.apps().get(index));
+                if (BuildConfig.APPLICATION_ID.equals(id)) {
+                    if (!zoom.unlocked() || zoom.currentUserId()!=0) return;
+                    try {
+                        menu=new MoreMenu(window,zoom,config,choice -> {
+                            clear();
+                            if (choice!=null && config==zoom.config && !policy.blocked(config,origin))
+                                zoom.launch(config,choice);
+                        });
+                        menu.show();
+                    } catch (Throwable e) {
+                        clear();
+                        Log.w(Zoom.TAG,"Unable to show menu",e);
+                    }
+                } else if (launch) zoom.launch(config,id);
             } catch (Throwable error) { fail(error); }
         }
 
         void clear() {
             handler.removeCallbacks(timeout);
+            if (menu!=null) {
+                MoreMenu old=menu;
+                menu=null;
+                old.close();
+            }
             if (panel != null) {
                 try { panel.close(); } catch (Throwable t) { Log.w(Zoom.TAG, "Panel cleanup", t); }
             }

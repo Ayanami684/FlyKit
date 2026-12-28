@@ -1,5 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
+        <!-- Resolve only the ColorOS tool resources and supported action targets. -->
+        <package android:name="com.coloros.smartsidebar" />
+        <package android:name="com.oplus.screenshot" />
+        <package android:name="com.oplus.screenrecorder" />
+        <package android:name="com.coloros.colordirectservice" />
+        <package android:name="com.coloros.translate" />
+        <package android:name="com.coloros.accessibilityassistant" />
+        <package android:name="com.coloros.soundrecorder" />
+        <package android:name="com.coloros.note" />
+        <package android:name="com.coloros.phonemanager" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -7,6 +17,7 @@
     </queries>
     <application android:label="@string/app_name" android:description="@string/description"
         android:icon="@mipmap/ic_launcher" android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:dataExtractionRules="@xml/backup_rules"
         android:theme="@style/Theme.FlyKit.Launch">
         <activity android:name=".SettingsActivity" android:exported="true"

@@ -1,6 +1,5 @@
 package io.github.aiexile.flykit.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,26 +20,35 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.menu.ProvideCouiMenuBackdrop
+import com.itos.coui.shape.CouiShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
 import io.github.aiexile.flykit.EdgeSettings
+import io.github.aiexile.flykit.R
+import io.github.aiexile.flykit.SidebarTool
 
-internal data class AppEntry(val packageName: String, val label: String, val icon: ImageBitmap?)
+internal data class AppEntry(val packageName: String, val label: String, val icon: ImageBitmap?) {
+    val isTool = SidebarTool.find(packageName) != null
+}
 
-private enum class Panel { Shortcuts, Enable, Exclusions, Help, Preview }
+private enum class Panel { Exclusions, Help, Restart }
 
 @Composable
 internal fun EdgeScreen(
@@ -50,83 +57,81 @@ internal fun EdgeScreen(
     loadFailed: Boolean,
     retry: () -> Unit,
     save: (EdgeSettings) -> Unit,
+    restartScope: () -> Unit,
 ) {
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
     val dismiss = { panel = null }
     val self = LocalContext.current.packageName
     val launchable = remember(apps, self) { apps?.filterNot { it.packageName == self } }
-    val selected = remember(launchable, settings.apps) {
-        val byPackage = launchable.orEmpty().associateBy { it.packageName }
-        settings.apps.mapNotNull(byPackage::get)
+    val excludable = remember(apps) { apps?.filterNot { it.isTool } }
+    val available = remember(launchable, settings.apps) {
+        launchable?.count { it.packageName in settings.apps } ?: 0
     }
-    val sides = listOf("左右下角", "左下角", "右下角")
     CouiTheme {
         ProvideCouiMenuBackdrop { backdrop ->
             Box(backdrop.fillMaxSize().background(CouiPageDefaults.themeColors().background)) {
                 IrisPages(
                     showHelp = { panel = Panel.Help },
-                    features = {
+                    restartScope = { panel = Panel.Restart },
+                    detail = { page, back ->
+                        when (page) {
+                            DetailPage.Preview -> TriggerPreview(settings.side, back)
+                            DetailPage.Shortcuts, DetailPage.Enable -> ShortcutPage(
+                                apps = launchable, settings = settings, requestedEnable = page == DetailPage.Enable,
+                                loadFailed = loadFailed, retry = retry, onDismiss = back,
+                                save = save,
+                            )
+                        }
+                    },
+                    features = { open ->
+                        FlymeGuide()
                         Group {
                             FeatureSwitch(
                                 title = "启用侧滑小窗",
-                                summary = "从下角斜滑打开小窗",
-                                icon = CouiIcons.Filled.Fan,
+                                summary = "从屏幕下角向内斜滑",
+                                icon = ImageVector.vectorResource(R.drawable.ic_floating_window),
                                 checked = settings.enabled,
                                 first = true, last = true,
+                                destination = DetailPage.Enable,
                                 onChange = { enabled ->
-                                    if (enabled && selected.isEmpty()) panel = Panel.Enable
+                                    if (enabled && available == 0) open(DetailPage.Enable)
                                     else save(settings.copy(enabled = enabled))
                                 },
                             )
                         }
-                        Group(title = "应用") {
-                            if (loadFailed) {
-                                FeatureLink("无法读取应用", "轻触重试", CouiIcons.Filled.Info, first = true, last = true, onClick = retry)
-                            } else {
-                                FeatureLink(
-                                    title = "快捷应用",
-                                    summary = when {
-                                        apps == null -> "正在读取应用…"
-                                        selected.isEmpty() -> "按选择顺序排列，最多 ${EdgeSettings.MAX_APPS} 个"
-                                        else -> "已选 ${selected.size} / ${EdgeSettings.MAX_APPS}，从侧边排到底部"
-                                    },
-                                    icon = CouiIcons.Filled.Grid,
-                                    first = true,
-                                ) { panel = Panel.Shortcuts }
-                                if (selected.isNotEmpty()) {
-                                    Row(
-                                        Modifier.fillMaxWidth().clickable { panel = Panel.Shortcuts }
-                                            .padding(start = 56.dp, end = 16.dp, bottom = 14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        selected.forEach { app ->
-                                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                                AppIcon(app)
-                                            }
-                                        }
-                                        if (selected.size < EdgeSettings.MAX_APPS) {
-                                            Box(Modifier.weight((EdgeSettings.MAX_APPS - selected.size).toFloat()))
-                                        }
-                                    }
-                                }
-                                Divider()
-                                FeatureLink(
-                                    title = "停用名单",
-                                    summary = if (settings.excluded.isEmpty()) "在指定应用中暂停手势" else "已停用 ${settings.excluded.size} 个应用",
-                                    icon = CouiIcons.Filled.ListFilter,
-                                    last = true,
-                                ) { panel = Panel.Exclusions }
-                            }
+                        Group(title = "轮盘") {
+                            FeatureLink(
+                                title = "轮盘快捷项",
+                                summary = when {
+                                    loadFailed -> "无法读取应用，进入后重试"
+                                    apps == null -> "正在读取应用…"
+                                    available == 0 -> "选择工具和应用，最多 ${EdgeSettings.MAX_APPS} 个"
+                                    else -> "已选 $available / ${EdgeSettings.MAX_APPS} · 工具与应用"
+                                },
+                                icon = CouiIcons.Filled.Grid,
+                                first = true,
+                                destination = DetailPage.Shortcuts,
+                            ) { open(DetailPage.Shortcuts) }
+                            Divider()
+                            FeatureLink(
+                                title = "停用名单",
+                                summary = when {
+                                    loadFailed -> "无法读取应用，轻触重试"
+                                    settings.excluded.isEmpty() -> "在指定应用中暂停手势"
+                                    else -> "已停用 ${settings.excluded.size} 个应用"
+                                },
+                                icon = ImageVector.vectorResource(R.drawable.ic_exclusions),
+                                last = true,
+                            ) { if (loadFailed) retry() else panel = Panel.Exclusions }
                         }
-                    },
-                    settings = {
+                        val sides = listOf("左右下角", "左下角", "右下角")
                         Group(title = "手势") {
                             ChoiceRow(
                                 title = "触发角",
                                 summary = sides[settings.side],
                                 current = settings.side.toString(),
                                 options = sides.mapIndexed { i, name -> i.toString() to name },
-                                icon = CouiIcons.Filled.PanelEnterRight,
+                                icon = ImageVector.vectorResource(R.drawable.ic_trigger_corners),
                                 first = true,
                                 onSelect = { save(settings.copy(side = it.toInt())) },
                             )
@@ -134,50 +139,37 @@ internal fun EdgeScreen(
                             FeatureSwitch(
                                 title = "横屏停用",
                                 summary = "",
-                                icon = CouiIcons.Filled.Foldable,
+                                icon = ImageVector.vectorResource(R.drawable.ic_landscape_off),
                                 checked = settings.portraitOnly,
                                 onChange = { save(settings.copy(portraitOnly = it)) },
                             )
                             Divider()
                             FeatureLink(
                                 title = "查看触发范围", summary = "",
-                                icon = CouiIcons.Filled.Scan, last = true,
-                            ) { panel = Panel.Preview }
-                        }
-                        Group(title = "使用说明") {
-                            SettingRow("选择应用", "滑到图标后松手，或松手后点选。点击空白处取消。", first = true)
-                            Divider()
-                            SettingRow("自动停用", "游戏模式或游戏应用运行时暂停手势。", last = true)
+                                icon = ImageVector.vectorResource(R.drawable.ic_trigger_area), last = true,
+                                destination = DetailPage.Preview,
+                            ) { open(DetailPage.Preview) }
                         }
                     },
+                    settings = { EnvironmentPage() },
                 )
-
                 when (panel) {
+                    Panel.Restart -> CouiAlertDialog(
+                        visible = true, title = "重启作用域",
+                        message = "仅重启系统界面（SystemUI），状态栏和导航栏会短暂消失。此操作需要 Root 授权。",
+                        confirmText = "重启", dismissText = "取消",
+                        onConfirm = { dismiss(); restartScope() }, onDismiss = dismiss,
+                    )
                     Panel.Help -> CouiAlertDialog(
                         visible = true, title = "使用说明",
-                        message = "在 LSPosed 中启用模块，勾选「系统界面」并重启系统界面。\n\n选择快捷应用并启用侧滑小窗。从下角向内斜滑，滑到图标后松手，或松手后点选。点击「更多」可以返回设置。\n\n仅适用于适配的 ColorOS 17 设备，小窗支持情况由系统决定。",
+                        message = "在 LSPosed 中启用模块，勾选「系统界面」并重启系统界面。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n游戏模式和游戏应用中自动停用。小窗和工具支持情况由系统决定。",
                         confirmText = "知道了", onConfirm = dismiss, onDismiss = dismiss,
                     )
-                    Panel.Preview -> TriggerPreview(settings.side, dismiss)
-                    Panel.Enable, Panel.Shortcuts, Panel.Exclusions -> {
-                        val exclusions = panel == Panel.Exclusions
-                        val enable = panel == Panel.Enable || settings.enabled
-                        val choices = if (exclusions) apps else launchable
-                        EdgeAppPicker(
-                            apps = choices,
-                            initial = if (exclusions) settings.excluded else settings.apps,
-                            max = if (exclusions) null else EdgeSettings.MAX_APPS,
-                            requireSelection = !exclusions && enable,
-                            enableOnSave = panel == Panel.Enable,
-                            loadFailed = loadFailed,
-                            onDismiss = dismiss,
-                            onSave = { ordered ->
-                                save(if (exclusions) settings.copy(excluded = ordered)
-                                     else settings.copy(apps = ordered, enabled = enable))
-                                dismiss()
-                            },
-                        )
-                    }
+                    Panel.Exclusions -> ExclusionPicker(
+                        apps = excludable, initial = settings.excluded, loadFailed = loadFailed,
+                        onDismiss = dismiss,
+                        onChange = { save(settings.copy(excluded = it)) },
+                    )
                     null -> Unit
                 }
             }
@@ -186,18 +178,20 @@ internal fun EdgeScreen(
 }
 
 @Composable
-internal fun AppIcon(app: AppEntry) {
+internal fun AppIcon(app: AppEntry, modifier: Modifier = Modifier, size: Dp = 34.dp) {
+    val icon = modifier.shortcutIcon(size)
     if (app.icon != null) {
-        Image(app.icon, app.label, Modifier.size(34.dp))
+        Image(app.icon, app.label, icon)
     } else {
-        Image(CouiIcons.Filled.Grid, app.label, Modifier.size(34.dp),
+        Image(CouiIcons.Filled.Grid, app.label, icon,
             colorFilter = ColorFilter.tint(CouiTheme.colorScheme.onSurfaceVariant))
     }
 }
 
+internal fun Modifier.shortcutIcon(edge: Dp): Modifier = size(edge).clip(CouiShape(edge * .26f))
+
 @Composable
 private fun TriggerPreview(side: Int, dismiss: () -> Unit) {
-    BackHandler(onBack = dismiss)
     val accent = CouiTheme.colorScheme.accentOnSurface
     Box(
         Modifier.fillMaxSize().background(CouiTheme.colorScheme.surface)

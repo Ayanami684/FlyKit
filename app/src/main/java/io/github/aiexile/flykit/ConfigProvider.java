@@ -4,12 +4,49 @@ import android.content.*;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.Bundle;
+import java.util.HashSet;
 
-/** Read-only configuration for SystemUI. No callable launch endpoint. */
+/** SystemUI can read settings and replace the ordered shortcuts. No launch endpoint. */
 public final class ConfigProvider extends ContentProvider {
     static final Uri URI = Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".settings/selection");
+    static final Uri PROBE = Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".settings/probe");
+    static final String REPORT = "reportScope";
+    static final String SAVE = "saveShortcuts";
     static final String STORE = "selection";
     @Override public boolean onCreate() { return true; }
+
+    @Override public Bundle call(String method, String token, Bundle extras) {
+        getContext().enforceCallingPermission("android.permission.INTERNAL_SYSTEM_WINDOW", "SystemUI only");
+        if (!Zoom.HOST.equals(getCallingPackage()) || token == null || extras == null)
+            throw new SecurityException("SystemUI only");
+        if (SAVE.equals(method)) return saveShortcuts(token, extras.getStringArray("items"));
+        if (!REPORT.equals(method)) throw new IllegalArgumentException("Unknown FlyKit request");
+        ScopeDiagnostics.report(token, extras);
+        return Bundle.EMPTY;
+    }
+
+    private Bundle saveShortcuts(String previous, String[] items) {
+        if (items == null || items.length == 0 || items.length > Swipe.MAX) return Bundle.EMPTY;
+        var unique = new HashSet<String>();
+        for (String id : items) {
+            if (id == null || !unique.add(id) || Zoom.HOST.equals(id) || BuildConfig.APPLICATION_ID.equals(id))
+                return Bundle.EMPTY;
+            if (SidebarTool.find(id) == null && !id.matches("[a-zA-Z][a-zA-Z0-9_.]*")) return Bundle.EMPTY;
+        }
+        var context = getContext();
+        var store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
+        // A settings page may have changed the order while the popup was open.
+        synchronized (store) {
+            if (!store.getBoolean("enabled", false) || !previous.equals(store.getString("apps", "")))
+                return Bundle.EMPTY;
+            store.edit().putString("apps", String.join(",", items)).apply();
+        }
+        context.getContentResolver().notifyChange(URI, null, 0);
+        Bundle reply = new Bundle();
+        reply.putBoolean("saved", true);
+        return reply;
+    }
 
     @Override public Cursor query(Uri uri, String[] columns, String where, String[] args, String sort) {
         if (!URI.equals(uri) || !"com.android.systemui".equals(getCallingPackage()))

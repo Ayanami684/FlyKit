@@ -1,5 +1,6 @@
 package io.github.aiexile.flykit.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,15 +15,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -32,7 +33,6 @@ import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.effect.CouiFloatingRenderer
 import com.itos.coui.effect.couiButtonFeedback
 import com.itos.coui.icons.CouiIcons
-import com.itos.coui.layout.Item
 import com.itos.coui.search.CouiSearchBarDefaults
 import com.itos.coui.search.SearchBar
 import com.itos.coui.search.rememberCouiSearchBarState
@@ -53,18 +53,17 @@ internal fun AppSearchField(
     placeholder: String,
     onQueryChange: (String) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
+    background: Color,
 ) {
     if (!supportsFloatingSearch) {
         SolidAppSearchField(query, expanded, placeholder, onQueryChange, onExpandedChange)
         return
     }
 
-    val backdrop = rememberCouiBackdrop(diagnosticName = "app-dialog-search")
+    val backdrop = rememberCouiBackdrop(diagnosticName = "app-search")
     val state = rememberCouiSearchBarState(expanded)
-    val surface = CouiTheme.colorScheme.surface
     Box(Modifier.fillMaxWidth()) {
-        // Record only the background in the dialog window. The SearchBar is a sibling consumer.
-        Box(Modifier.matchParentSize().couiBackdrop(backdrop).background(surface))
+        Box(Modifier.matchParentSize().couiBackdrop(backdrop).background(background))
         SearchBar(
             state = state,
             query = query,
@@ -79,7 +78,7 @@ internal fun AppSearchField(
 }
 
 @Composable
-private fun SolidAppSearchField(
+internal fun SolidAppSearchField(
     query: String,
     expanded: Boolean,
     placeholder: String,
@@ -88,24 +87,15 @@ private fun SolidAppSearchField(
 ) {
     val colors = CouiSearchBarDefaults.colors(CouiTheme.isDark)
     val shape = CouiSearchBarDefaults.shape
-    if (!expanded) {
-        Box(Modifier.padding(horizontal = CouiSearchBarDefaults.horizontalMargin)) {
-            Item(
-                modifier = Modifier.clip(shape).background(colors.fallbackBackground),
-                icon = { Image(CouiIcons.Outlined.Search, null, colorFilter = ColorFilter.tint(colors.secondary)) },
-                onClick = { onExpandedChange(true) },
-                title = { Text(text = placeholder, kind = CouiTextKind.Search, color = colors.secondary) },
-            )
-        }
-        return
-    }
-
-    val requester = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val clearSource = remember { MutableInteractionSource() }
-    LaunchedEffect(Unit) {
-        if (requester.requestFocus()) keyboard?.show()
+    fun cancelSearch() {
+        focus.clearFocus()
+        onExpandedChange(false)
     }
+    BackHandler(enabled = expanded, onBack = ::cancelSearch)
+    // Keep the same editor and input connection through focus and window size changes.
     Row(
         Modifier.fillMaxWidth().padding(horizontal = CouiSearchBarDefaults.horizontalMargin),
         verticalAlignment = Alignment.CenterVertically,
@@ -113,7 +103,9 @@ private fun SolidAppSearchField(
         BasicTextField(
             value = query,
             onValueChange = onQueryChange,
-            modifier = Modifier.weight(1f).focusRequester(requester),
+            modifier = Modifier.weight(1f).onFocusChanged {
+                if (it.isFocused && !expanded) onExpandedChange(true)
+            },
             textStyle = rememberCouiTextStyle(CouiTextKind.Search).copy(color = colors.foreground),
             cursorBrush = SolidColor(colors.foreground),
             singleLine = true,
@@ -125,7 +117,9 @@ private fun SolidAppSearchField(
                         .defaultMinSize(minHeight = 48.dp).padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.weight(1f)) {
+                    Image(CouiIcons.Outlined.Search, null, Modifier.size(20.dp),
+                        colorFilter = ColorFilter.tint(colors.secondary))
+                    Box(Modifier.weight(1f).padding(start = 8.dp)) {
                         if (query.isEmpty()) {
                             Text(text = placeholder, kind = CouiTextKind.Search, color = colors.secondary, maxLines = 1)
                         }
@@ -145,18 +139,17 @@ private fun SolidAppSearchField(
                 }
             },
         )
-        val cancelSource = remember { MutableInteractionSource() }
-        Box(
-            Modifier.clip(shape).defaultMinSize(minHeight = 48.dp)
-                .couiButtonFeedback(CouiTheme.isDark, cancelSource)
-                .clickable(cancelSource, indication = null, role = Role.Button) {
-                    keyboard?.hide()
-                    onExpandedChange(false)
-                }
-                .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "取消搜索", kind = CouiTextKind.Search, color = colors.foreground)
+        if (expanded) {
+            val cancelSource = remember { MutableInteractionSource() }
+            Box(
+                Modifier.clip(shape).defaultMinSize(minHeight = 48.dp)
+                    .couiButtonFeedback(CouiTheme.isDark, cancelSource)
+                    .clickable(cancelSource, indication = null, role = Role.Button, onClick = ::cancelSearch)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "取消搜索", kind = CouiTextKind.Search, color = colors.foreground, maxLines = 1)
+            }
         }
     }
 }

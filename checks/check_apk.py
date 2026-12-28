@@ -1,4 +1,5 @@
 """Read-only build and firmware sanity check. Python 3, no third-party dependencies."""
+import hashlib
 import re
 import struct
 import sys
@@ -91,11 +92,16 @@ if __name__ == "__main__":
         check(meta("scope.list") == "com.android.systemui", "exclusive SystemUI scope")
         check("staticScope=true" in meta("module.prop"), "static scope")
         check(archive.read("assets/flyme_more.png").startswith(b"\x89PNG\r\n\x1a\n"), "more icon")
+        # Optimized resources get short paths. Verify the actual day/night clips instead.
+        clips = {hashlib.sha256(archive.read(item)).hexdigest() for item in archive.infolist()
+                 if item.filename.endswith(".mp4") and item.compress_type == 0}
+        check("b602da805f08eb75f99e5069e23436a10ede557dbda7dfd27481666603602250" in clips, "Flyme day guide")
+        check("7c3e719e5c3402307f3bbdd98432f8affd07e978e792db16141fa0f61aa7b556" in clips, "Flyme night guide")
     classes, _, _, strings = inspect(sys.argv[1])
     check("Lio/github/aiexile/flykit/EdgeModule;" in classes, "module class")
-    for name in ["SettingsActivity", "ConfigProvider", "ui/IrisPagesKt"]:
+    for name in ["SettingsActivity", "ConfigProvider", "MoreMenu", "SidebarTool", "ui/IrisPagesKt"]:
         check("Lio/github/aiexile/flykit/"+name+";" in classes, name)
-    for value in ["io.github.aiexile.flykit.SettingsActivity",
+    for value in ["FlyKit.More", "saveShortcuts", "com.coloros.smartsidebar",
                   "content://io.github.aiexile.flykit.settings/selection"]:
         check(value in strings, value)
     check(not any(c.startswith(("Lio/github/iriscore/", "Ldev/xc/edge/",

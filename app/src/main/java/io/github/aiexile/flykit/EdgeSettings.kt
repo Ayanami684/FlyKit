@@ -11,6 +11,9 @@ internal data class EdgeSettings(
     val apps: List<String> = emptyList(),
     val excluded: List<String> = emptyList(),
 ) {
+    fun withShortcuts(ordered: List<String>, enableWhenSelected: Boolean): EdgeSettings =
+        copy(apps = ordered, enabled = enableWhenSelected && ordered.isNotEmpty())
+
     fun writeTo(store: SharedPreferences) {
         require(!enabled || apps.isNotEmpty())
         require(apps.size <= Swipe.MAX)
@@ -26,6 +29,8 @@ internal data class EdgeSettings(
 
     companion object {
         const val MAX_APPS = Swipe.MAX
+        const val BOTH = Swipe.BOTH
+        const val LEFT = Swipe.LEFT
         val CORNER_DP = Swipe.CORNER
         val DISTANCE_DP = Swipe.DRAW_DISTANCE.toInt()
 

@@ -64,6 +64,7 @@ internal fun SettingRow(
     first: Boolean = false,
     last: Boolean = false,
     enabled: Boolean = true,
+    destination: DetailPage? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     val colors = CouiTheme.colorScheme
@@ -78,8 +79,9 @@ internal fun SettingRow(
         Modifier
     }
     val lineHeight = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+    val source = if (destination == null) Modifier else Modifier.detailSource(destination, first, last)
     Row(
-        modifier = Modifier.fillMaxWidth()
+        modifier = source.fillMaxWidth()
             .defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + (if (first || last) 2 else 0).dp)
             .then(clickModifier)
             .padding(horizontal = 16.dp, vertical = verticalPadding),
@@ -110,8 +112,9 @@ internal fun FeatureSwitch(
     icon: ImageVector? = null,
     first: Boolean = false,
     last: Boolean = false,
+    destination: DetailPage? = null,
 ) {
-    SettingRow(title, summary, icon = icon, first = first, last = last, trailing = {
+    SettingRow(title, summary, icon = icon, first = first, last = last, destination = destination, trailing = {
         Box(Modifier.padding(start = 12.dp).defaultMinSize(minHeight = 48.dp), contentAlignment = Alignment.Center) {
             Switch(checked = checked, enabled = onChange != null, onCheckedChange = onChange,
                 modifier = Modifier.semantics { contentDescription = title })
@@ -127,9 +130,11 @@ internal fun FeatureLink(
     enabled: Boolean = true,
     first: Boolean = false,
     last: Boolean = false,
+    destination: DetailPage? = null,
     onClick: () -> Unit,
 ) {
-    SettingRow(title, summary, onClick = onClick, icon = icon, enabled = enabled, first = first, last = last) {
+    SettingRow(title, summary, onClick = onClick, icon = icon, enabled = enabled, first = first, last = last,
+        destination = destination) {
         if (enabled) Image(com.itos.coui.icons.CouiIcons.Outlined.Next, null, Modifier.size(20.dp),
             colorFilter = ColorFilter.tint(CouiTheme.colorScheme.onSurfaceVariant))
     }

@@ -11,6 +11,7 @@ import android.util.Log;
 import android.view.Display;
 import android.widget.Toast;
 import java.lang.reflect.Method;
+import java.text.Collator;
 import java.util.*;
 
 /** Adapter for the ZoomWindow calls observed in ColorOS SystemUI 17.99.02.1020. */
@@ -49,7 +50,7 @@ final class Zoom {
     }
 
     record Entry(String pkg, String title, Bitmap icon) {}
-    record Config(int side, List<Entry> apps, Set<String> excluded, boolean portraitOnly) {}
+    record Config(int side, List<Entry> apps, Set<String> excluded, boolean portraitOnly, String stored) {}
     volatile Config config;
     volatile long lastLoad;
 
@@ -73,14 +74,20 @@ final class Zoom {
             boolean portraitOnly=orientation>=0 && rows.getInt(orientation)!=0;
             PackageManager pm = context.getPackageManager();
             List<Entry> apps = new ArrayList<>();
-            for (String pkg : rows.getString(2).split(",", Swipe.MAX + 1)) {
+            int size = Math.min(192, Math.round(46 * context.getResources().getDisplayMetrics().density));
+            String stored = rows.getString(2);
+            for (String pkg : stored.split(",", Swipe.MAX + 1)) {
                 if (apps.size() >= Swipe.MAX) break;
                 try {
+                    SidebarTool tool = SidebarTool.find(pkg);
+                    if (tool != null) {
+                        if (tool.available(pm)) apps.add(new Entry(pkg, tool.title, tool.icon(pm, size)));
+                        continue;
+                    }
                     Intent intent = launcher(pkg);
                     if (intent == null) continue;
                     ActivityInfo info = pm.getActivityInfo(intent.getComponent(), 0);
                     Drawable d = info.loadIcon(pm);
-                    int size = Math.min(192, Math.round(46 * context.getResources().getDisplayMetrics().density));
                     Bitmap bitmap = fullIcon(d,size);
                     apps.add(new Entry(pkg, info.loadLabel(pm).toString(), bitmap));
                 } catch (Exception ignored) { /* Removed or disabled app. */ }
@@ -92,17 +99,22 @@ final class Zoom {
                     if (more != null) apps.add(new Entry(BuildConfig.APPLICATION_ID,"更多",more));
                 } catch (Exception missing) { Log.w(TAG,"More icon unavailable",missing); }
             }
-            config = apps.isEmpty() ? null : new Config(side, List.copyOf(apps),Set.copyOf(blocked),portraitOnly);
+            config = apps.isEmpty() ? null : new Config(side, List.copyOf(apps),Set.copyOf(blocked),portraitOnly,stored);
         } catch (Throwable error) { config=null; Log.w(TAG, "Configuration unavailable", error); }
         finally { loaded.run(); }
     }
 
     // ColorOS may return a framed, padded drawable even for adaptive icons.
     // Crop only the transparent outer margin around the largest centered opaque disc.
-    private static Bitmap fullIcon(Drawable icon,int size) {
+    static Bitmap fullIcon(Drawable icon,int size) {
         Bitmap raw=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
         icon.setBounds(0,0,size,size);
         icon.draw(new Canvas(raw));
+        return cropIcon(raw);
+    }
+
+    static Bitmap cropIcon(Bitmap raw) {
+        int size=raw.getWidth();
         int[] pixels=new int[size*size];
         raw.getPixels(pixels,0,size,0,0,size,size);
         int inset=IconCrop.inset(pixels,size);
@@ -114,34 +126,81 @@ final class Zoom {
         return result;
     }
 
+    private static boolean allowed(ActivityInfo i) {
+        return i != null && i.exported && i.enabled && i.applicationInfo.enabled && i.permission == null
+                && !HOST.equals(i.packageName) && !BuildConfig.APPLICATION_ID.equals(i.packageName)
+                && (i.applicationInfo.flags & ApplicationInfo.FLAG_SUSPENDED) == 0;
+    }
+
+    record Item(String id, String title, ActivityInfo activity) {
+        boolean matches(String term) {
+            return title.toLowerCase(Locale.ROOT).contains(term)
+                    || (activity != null && id.toLowerCase(Locale.ROOT).contains(term));
+        }
+    }
+
+    // Only enumerate the launcher on demand. Icons are loaded for visible rows.
+    List<Item> menuApps() {
+        PackageManager pm = context.getPackageManager();
+        Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        Map<String, Item> entries = new HashMap<>();
+        for (ResolveInfo match : pm.queryIntentActivities(query, 0)) {
+            ActivityInfo i = match.activityInfo;
+            if (!allowed(i) || entries.containsKey(i.packageName)) continue;
+            try {
+                entries.put(i.packageName, new Item(i.packageName, i.loadLabel(pm).toString(), i));
+            } catch (RuntimeException ignored) { }
+        }
+        List<Item> result = new ArrayList<>(entries.values());
+        Collator collator = Collator.getInstance();
+        result.sort((a,b) -> collator.compare(a.title(), b.title()));
+        return result;
+    }
+
     private Intent launcher(String pkg) {
-        if (pkg.isBlank() || pkg.equals(HOST) || pkg.equals(BuildConfig.APPLICATION_ID)) return null;
+        if (pkg.isBlank() || pkg.contains(":")) return null;
         Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
         for (ResolveInfo r : context.getPackageManager().queryIntentActivities(query, 0)) {
             ActivityInfo i = r.activityInfo;
-            if (i != null && i.exported && i.enabled && i.applicationInfo.enabled
-                    && i.permission == null && pkg.equals(i.packageName)
-                    && (i.applicationInfo.flags & ApplicationInfo.FLAG_SUSPENDED) == 0) {
+            if (allowed(i) && pkg.equals(i.packageName)) {
                 return Intent.makeMainActivity(new ComponentName(pkg, i.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }
         }
         return null;
     }
 
-    void launch(Config snapshot, Entry app) {
+    void saveShortcuts(Config snapshot, String[] ids) {
         worker.post(() -> {
+            try {
+                if (!unlocked() || currentUserId()!=0) return;
+                Bundle args = new Bundle();
+                args.putStringArray("items", ids);
+                Bundle reply = context.getContentResolver().call(ConfigProvider.URI,
+                        ConfigProvider.SAVE, snapshot.stored(), args);
+                if (reply == null || !reply.getBoolean("saved")) note("轮盘已更改，请重新打开菜单编辑");
+            } catch (Exception e) {
+                Log.w(TAG, "Cannot update shortcuts", e);
+                note("轮盘保存失败，请重试");
+            }
+        });
+    }
+
+    void launch(Config snapshot, String id) {
+        SidebarTool tool = SidebarTool.find(id);
+        worker.postDelayed(() -> {
             try {
                 if (snapshot != config || !unlocked()) return;
                 int user = currentUserId();
                 if (user != 0) { note("此版本仅支持主用户"); return; }
-                if (app.pkg().equals(BuildConfig.APPLICATION_ID)) {
-                    context.startActivity(new Intent().setClassName(BuildConfig.APPLICATION_ID,BuildConfig.APPLICATION_ID + ".SettingsActivity")
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                if (tool != null) {
+                    if (!tool.available(context.getPackageManager())) { note(tool.title + "暂不可用"); return; }
+                    tool.run(context);
+                    Log.i(TAG, "Tool dispatched: " + tool.id);
                     return;
                 }
-                Intent intent = launcher(app.pkg());
+                Intent intent = launcher(id);
                 if (intent == null) { note("应用当前不可用"); refresh(); return; }
-                if (!Boolean.TRUE.equals(supported.invoke(manager, app.pkg(), user, HOST, null))) {
+                if (!Boolean.TRUE.equals(supported.invoke(manager, id, user, HOST, null))) {
                     Log.i(TAG,"Native zoom unsupported"); note("系统不支持该应用以小窗打开"); return;
                 }
                 Bundle options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle();
@@ -151,10 +210,10 @@ final class Zoom {
                 Log.i(TAG, "startZoomWindow result=" + result);
                 if (result < 0) note("启动小窗失败，返回码 " + result);
             } catch (Throwable error) {
-                Log.w(TAG, "ZoomWindow request failed", error);
-                note("小窗接口调用失败，请检查系统版本");
+                Log.w(TAG, "Shortcut request failed", error);
+                note(tool == null ? "小窗接口调用失败，请检查系统版本" : tool.title + "启动失败，请检查系统版本");
             }
-        });
+        }, tool == null ? 0 : 120); // Let SurfaceFlinger remove the chooser before screen capture.
     }
 
     private void note(String message) {

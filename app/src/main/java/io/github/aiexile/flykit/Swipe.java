@@ -53,7 +53,10 @@ final class Swipe {
         final int count;
 
         Arc(Swipe swipe, int count) {
-            width=swipe.width; height=swipe.height; left=swipe.left;
+            this(swipe.width, swipe.height, swipe.left, count);
+        }
+        Arc(float width, float height, boolean left, int count) {
+            this.width=width; this.height=height; this.left=left;
             this.count=count;
             // Keep the chosen minimum on compact phones, cap reach on wide displays.
             radius=Math.max(MIN_RADIUS,Math.min(230,Math.min(width,height)*.52f));
