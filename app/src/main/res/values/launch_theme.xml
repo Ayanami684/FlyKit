@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Match the COUI light page background during the splash handoff. -->
+    <color name="launch_window_background">#F0F1F2</color>
+    <integer name="launch_icon_duration_ms">520</integer>
+
+    <style name="Theme.FlyKit.Launch" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/launch_window_background</item>
+        <item name="android:windowSplashScreenBackground">@color/launch_window_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launch_animated</item>
+        <!-- Android 12 uses the declared duration; newer releases can read the drawable's timing. -->
+        <item name="android:windowSplashScreenAnimationDuration">@integer/launch_icon_duration_ms</item>
+    </style>
+</resources>

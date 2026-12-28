@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">白底红色 1+ 像素图标（64 格）</title>
+  <rect width="64" height="64" fill="#FFFFFF"/>
+  <g fill="#EB0028" shape-rendering="crispEdges">
+    <path d="M12 14H32V20H17V21H15V23H14V47H15V49H17V50H41V49H43V47H44V32H50V52H49V54H48V55H46V56H12V55H10V54H9V52H8V18H9V16H10V15H12Z"/>
+    <path d="M44 8H50V14H56V20H50V26H44V20H38V14H44Z"/>
+    <path d="M29 24H32V42H36V46H22V42H26V32H22V29H24V28H26V27H28V26H29Z"/>
+  </g>
+</svg>

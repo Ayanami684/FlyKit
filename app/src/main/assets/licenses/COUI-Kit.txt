@@ -1,0 +1,5 @@
+COUI-Kit and COUI Icons, version 0.0.1-alpha24
+Copyright ItosEO and contributors
+Unmodified Maven artifacts io.github.itoseo:coui and io.github.itoseo:coui-icons
+Mozilla Public License 2.0 (see MPL-2.0.txt)
+Source code https://github.com/ItosEO/COUI-Kit/tree/v0.0.1-alpha24

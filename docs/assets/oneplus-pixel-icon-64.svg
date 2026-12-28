@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" role="img" aria-labelledby="icon-title">
+  <title id="icon-title">OnePlus 像素图标 64 格</title>
+  <!-- 64 x 64 颗像素点，每颗之间留缝，肉眼可见是一格一格拼出来的 -->
+  <defs>
+    <pattern id="px64" width="1" height="1" patternUnits="userSpaceOnUse">
+      <rect width="1" height="0.16" fill="#FFFFFF" />
+      <rect width="0.16" height="1" fill="#FFFFFF" />
+    </pattern>
+  </defs>
+  <g shape-rendering="crispEdges">
+    <rect width="64" height="64" fill="#FFFFFF" />
+    <g fill="#F5010C">
+      <rect x="8" y="14" width="4" height="42" />
+      <rect x="8" y="52" width="42" height="4" />
+      <rect x="8" y="14" width="28" height="4" />
+      <rect x="46" y="29" width="4" height="27" />
+      <rect x="46" y="8" width="4" height="17" />
+      <rect x="40" y="14" width="16" height="4" />
+      <rect x="23" y="25" width="12" height="4" />
+      <rect x="31" y="29" width="4" height="12" />
+      <rect x="23" y="41" width="12" height="4" />
+    </g>
+    <rect width="64" height="64" fill="url(#px64)" />
+  </g>
+</svg>

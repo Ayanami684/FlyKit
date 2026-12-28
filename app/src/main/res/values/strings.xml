@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FlyKit</string>
+    <string name="description">ColorOS 17 · 从下角向内斜滑，滑到图标松手或松手后点选，打开系统小窗。</string>
+</resources>

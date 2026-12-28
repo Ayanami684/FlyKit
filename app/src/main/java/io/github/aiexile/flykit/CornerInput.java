@@ -1,0 +1,53 @@
+package io.github.aiexile.flykit;
+
+import android.os.Looper;
+import android.util.Log;
+import android.view.Choreographer;
+import android.view.Display;
+import android.view.MotionEvent;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.function.Consumer;
+
+/** Optional SystemUI input channel for the part of the quarter circle outside navigation insets. */
+final class CornerInput {
+    private Object compat, receiver;
+    private final Method closeMonitor, closeReceiver;
+
+    CornerInput(Class<?> type, Consumer<MotionEvent> sink) throws ReflectiveOperationException {
+        ClassLoader loader=type.getClassLoader();
+        Class<?> listener=Class.forName("com.android.systemui.shared.system.InputChannelCompat$InputEventListener",
+                false,loader);
+        Method attach=type.getMethod("getInputReceiver",Looper.class,Choreographer.class,listener);
+        closeMonitor=type.getMethod("dispose");
+        closeReceiver=attach.getReturnType().getMethod("dispose");
+        Object callback=Proxy.newProxyInstance(loader,new Class<?>[]{listener},(obj,method,args) -> {
+            switch (method.getName()) {
+                case "toString": return "FlyKit corners";
+                case "equals": return obj==args[0];
+                case "hashCode": return System.identityHashCode(obj);
+                case "onInputEvent":
+                    if (args[0] instanceof MotionEvent event) sink.accept(event);
+                    break;
+            }
+            return null;
+        });
+        compat=type.getConstructor(String.class,int.class).newInstance("FlyKit",Display.DEFAULT_DISPLAY);
+        try {
+            receiver=attach.invoke(compat,Looper.myLooper(),Choreographer.getInstance(),callback);
+        } finally {
+            if (receiver==null) close();
+        }
+    }
+
+    Object monitorCompat() { return compat; }
+
+    void close() {
+        try { if (receiver!=null) closeReceiver.invoke(receiver); }
+        catch (Exception e) { Log.w(Zoom.TAG,"Receiver cleanup",e); }
+        try { if (compat!=null) closeMonitor.invoke(compat); }
+        catch (Exception e) { Log.w(Zoom.TAG,"Monitor cleanup",e); }
+        receiver=null;
+        compat=null;
+    }
+}

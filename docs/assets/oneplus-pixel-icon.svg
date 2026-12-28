@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 24 24" role="img" aria-labelledby="icon-title">
+  <title id="icon-title">OnePlus 像素版应用图标</title>
+  <!-- 24 x 24 像素画，每格 1 单位、笔画 2 格；关闭抗锯齿保证放大后是硬边像素 -->
+  <g shape-rendering="crispEdges">
+    <rect width="24" height="24" fill="#FFFFFF" />
+    <g fill="#F5010C">
+      <!-- 方框：左边、下边、上边、右边，右上缺角 -->
+      <rect x="3" y="5" width="2" height="16" />
+      <rect x="3" y="19" width="16" height="2" />
+      <rect x="3" y="5" width="10" height="2" />
+      <rect x="17" y="11" width="2" height="10" />
+      <!-- 加号：竖臂与右边同列，横臂与上边同行 -->
+      <rect x="17" y="3" width="2" height="6" />
+      <rect x="15" y="5" width="6" height="2" />
+      <!-- 数字 1：顶横、右移竖笔、底横 -->
+      <rect x="9" y="9" width="4" height="2" />
+      <rect x="11" y="11" width="2" height="4" />
+      <rect x="9" y="15" width="4" height="2" />
+    </g>
+  </g>
+</svg>

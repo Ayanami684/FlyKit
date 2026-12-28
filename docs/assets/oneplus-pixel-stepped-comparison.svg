@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="608" height="346" viewBox="0 0 608 346" role="img" aria-label="32 and 64 pixel grid comparison">
+  <rect width="608" height="346" fill="#E4E7EB"/>
+  <svg x="32" y="32" width="256" height="256" viewBox="0 0 32 32">
+    <rect width="32" height="32" fill="#FFFFFF" xmlns="http://www.w3.org/2000/svg" />
+    <g fill="#EB0028" shape-rendering="crispEdges" xmlns="http://www.w3.org/2000/svg"><path d="M6 7H16V10H8V11H7V24H8V25H21V24H22V16H25V26H24V27H23V28H6V27H5V26H4V9H5V8H6Z" /><path d="M22 4H25V7H28V10H25V13H22V10H19V7H22Z" /><path d="M14 12H16V21H18V23H11V21H13V16H11V14H12V13H14Z" /></g>
+  </svg>
+  <svg x="320" y="32" width="256" height="256" viewBox="0 0 64 64">
+    <rect width="64" height="64" fill="#FFFFFF" xmlns="http://www.w3.org/2000/svg" />
+    <g fill="#EB0028" shape-rendering="crispEdges" xmlns="http://www.w3.org/2000/svg"><path d="M12 14H32V20H17V21H15V23H14V47H15V49H17V50H41V49H43V47H44V32H50V52H49V54H48V55H46V56H12V55H10V54H9V52H8V18H9V16H10V15H12Z" /><path d="M44 8H50V14H56V20H50V26H44V20H38V14H44Z" /><path d="M29 24H32V42H36V46H22V42H26V32H22V29H24V28H26V27H28V26H29Z" /></g>
+  </svg>
+  <g fill="#263244" font-family="Consolas, monospace" font-size="17" text-anchor="middle">
+    <text x="160" y="321">32 × 32</text>
+    <text x="448" y="321">64 × 64</text>
+  </g>
+</svg>

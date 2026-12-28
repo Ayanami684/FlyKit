@@ -1,0 +1,119 @@
+"""Read-only build and firmware sanity check. Python 3, no third-party dependencies."""
+import re
+import struct
+import sys
+from zipfile import ZipFile
+
+
+def inspect(apk):
+    classes, methods, fields, strings = set(), set(), set(), set()
+    with ZipFile(apk) as z:
+        for name in z.namelist():
+            if not re.fullmatch(r"classes\d*\.dex", name):
+                continue
+            d = z.read(name)
+            def u(offset):
+                return struct.unpack_from("<I", d, offset)[0]
+            def h(offset):
+                return struct.unpack_from("<H", d, offset)[0]
+            def string(offset):
+                while d[offset] >= 128:
+                    offset += 1
+                return d[offset+1:d.index(0,offset+1)].decode("utf8","replace")
+            s = [string(u(i)) for i in range(u(60), u(60)+u(56)*4, 4)]
+            t = [s[u(i)] for i in range(u(68), u(68)+u(64)*4, 4)]
+            strings.update(s)
+            classes.update(t[u(i)] for i in range(u(100), u(100)+u(96)*32, 32))
+            def signature(i):
+                p = u(92)+i*8
+                proto = u(76)+12*h(p+2)
+                args = u(proto+8)
+                params = "".join(t[h(args+4+2*j)] for j in range(u(args))) if args else ""
+                return t[h(p)]+"."+s[u(p+4)]+"("+params+")"+t[u(proto+4)]
+            for i in range(u(88)):
+                if s[u(u(92)+8*i+4)] in METHODS:
+                    methods.add(signature(i))
+            for p in range(u(84), u(84)+u(80)*8, 8):
+                if s[u(p+4)] in FIELDS:
+                    fields.add(t[h(p)]+"."+s[u(p+4)]+":"+t[h(p+2)])
+    return classes, methods, fields, strings
+
+
+DETECTOR = "Lcom/oplus/systemui/navigationbar/gesture/sidegesture/SideGestureDetector;"
+ZOOM = "Lcom/oplus/zoomwindow/OplusZoomWindowManager;"
+HANDLER = "Lcom/android/systemui/navigationbar/gestural/DisplayBackGestureHandlerImpl;"
+ZONES = "Lcom/android/systemui/navigationbar/SideGestureConfigurationEx;"
+SHARED = "Lcom/android/systemui/shared/system/"
+COMPAT = SHARED+"InputMonitorCompat;"
+LISTENER = SHARED+"InputChannelCompat$InputEventListener;"
+RECEIVER = SHARED+"InputChannelCompat$InputEventReceiver;"
+INJECTOR = "Lcom/oplus/systemui/navigationbar/gesture/OplusInputInjector;"
+GAME = "Lcom/oplus/systemui/navigationbar/observer/OplusGameModeObserver;"
+GAME_BASE = "Lcom/oplus/systemui/statusbar/observer/GameModeObserver;"
+METHODS = {
+    "onMotionEventImpl": DETECTOR+".onMotionEventImpl(Landroid/view/MotionEvent;Ljava/util/Map;)V",
+    "shouldRespondToGesture": DETECTOR+".shouldRespondToGesture()Z",
+    "getInstance": ZOOM+".getInstance()"+ZOOM,
+    "startZoomWindow": ZOOM+".startZoomWindow(Landroid/content/Intent;Landroid/os/Bundle;ILjava/lang/String;)I",
+    "isSupportZoomMode": ZOOM+".isSupportZoomMode(Ljava/lang/String;ILjava/lang/String;Landroid/os/Bundle;)Z",
+    "getCurrentUser": "Lcom/oplus/wrapper/app/ActivityManager;.getCurrentUser()I",
+    "setIsBackGestureAllowed": DETECTOR+".setIsBackGestureAllowed(Z)V",
+    "pilferPointers": "Landroid/view/InputMonitor;.pilferPointers()V",
+    "getInputReceiver": COMPAT+".getInputReceiver(Landroid/os/Looper;Landroid/view/Choreographer;"+LISTENER+")"+RECEIVER,
+    "onInputEvent": LISTENER+".onInputEvent(Landroid/view/InputEvent;)V",
+    "<init>": COMPAT+".<init>(Ljava/lang/String;I)V",
+    "dispose": COMPAT+".dispose()V",
+    "getSideGestureAreaWidthLeft": ZONES+".getSideGestureAreaWidthLeft()I",
+    "getSideGestureAreaWidthRight": ZONES+".getSideGestureAreaWidthRight()I",
+    "getBottomGestureAreaHeight": ZONES+".getBottomGestureAreaHeight()I",
+    "notifyInjectEvent": INJECTOR+".notifyInjectEvent(Landroid/view/MotionEvent;Landroid/view/MotionEvent;)V",
+}
+FIELDS = {"INSTANCE":GAME, "isInGameMode":"Z", "mDisplaySize":"Landroid/graphics/Point;",
+          "mContext":"Landroid/content/Context;", "mIsBackGestureAllowed":"Z", "mDisabledForQuickstep":"Z",
+          "mExcludeRegion":"Landroid/graphics/Region;", "mPipExcludedBounds":"Landroid/graphics/Rect;",
+          "mSideGestureConfiguration":ZONES, "mDisplayId":"I", "mGestureUIHandler":"Landroid/os/Handler;",
+          "inputMonitorCompat":COMPAT, "mInputMonitor":"Landroid/view/InputMonitor;"}
+OWNERS = {"INSTANCE":GAME, "isInGameMode":GAME_BASE, "inputMonitorCompat":HANDLER, "mInputMonitor":COMPAT}
+
+
+def check(ok, name):
+    if not ok:
+        raise SystemExit("Missing or mismatched: "+name)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit("Usage: python checks/check_apk.py module.apk SystemUI.apk")
+    with ZipFile(sys.argv[1]) as archive:
+        def meta(name):
+            return archive.read("META-INF/xposed/"+name).decode().strip()
+        check(meta("java_init.list") == "io.github.aiexile.flykit.EdgeModule", "entry point")
+        check(meta("scope.list") == "com.android.systemui", "exclusive SystemUI scope")
+        check("staticScope=true" in meta("module.prop"), "static scope")
+        check(archive.read("assets/flyme_more.png").startswith(b"\x89PNG\r\n\x1a\n"), "more icon")
+    classes, _, _, strings = inspect(sys.argv[1])
+    check("Lio/github/aiexile/flykit/EdgeModule;" in classes, "module class")
+    for name in ["SettingsActivity", "ConfigProvider", "ui/IrisPagesKt"]:
+        check("Lio/github/aiexile/flykit/"+name+";" in classes, name)
+    for value in ["io.github.aiexile.flykit.SettingsActivity",
+                  "content://io.github.aiexile.flykit.settings/selection"]:
+        check(value in strings, value)
+    check(not any(c.startswith(("Lio/github/iriscore/", "Ldev/xc/edge/",
+                                "Lorg/luckypray/dexkit/")) for c in classes), "legacy code")
+    check(not any(c.startswith("Lio/github/libxposed/") for c in classes), "compileOnly API")
+    for name in [*METHODS, *FIELDS, "extra_window_mode", DETECTOR[1:-1].replace("/","."),
+                 ZOOM[1:-1].replace("/","."), "com.oplus.wrapper.app.ActivityManager",
+                 GAME[1:-1].replace("/","."), GAME_BASE[1:-1].replace("/","."),
+                 HANDLER[1:-1].replace("/","."), LISTENER[1:-1].replace("/","."), INJECTOR[1:-1].replace("/",".")]:
+        check(name in strings, name)
+    print("Module metadata, entry class, scope and reflection names OK")
+    classes, methods, fields, strings = inspect(sys.argv[2])
+    for cls in (DETECTOR,HANDLER,COMPAT,LISTENER,RECEIVER,ZONES,INJECTOR,GAME,GAME_BASE):
+        check(cls in classes, cls)
+    for method in [*METHODS.values(), RECEIVER+".dispose()V"]:
+        check(method in methods, method)
+    for name, ty in FIELDS.items():
+        check(OWNERS.get(name,DETECTOR)+"."+name+":"+ty in fields, name)
+    check("extra_window_mode" in strings, "extra_window_mode")
+    print(f"SystemUI gesture and zoom references OK ({len(METHODS)+1} methods, {len(FIELDS)} fields)")
+    print("Static check only. Runtime permissions, gesture dispatch and window creation are untested.")
