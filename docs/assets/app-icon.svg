@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 32 32" role="img" aria-labelledby="title">
-  <title id="title">虹枢 / IrisCore</title>
-  <rect width="32" height="32" fill="#FFFFFF"/>
+  <title id="title">FlyKit</title>
+  <rect width="32" height="32" rx="7" fill="#FFFFFF"/>
   <g fill="#EB0028" shape-rendering="crispEdges">
     <path d="M6 7H16V10H8V11H7V24H8V25H21V24H22V16H25V26H24V27H23V28H6V27H5V26H4V9H5V8H6Z"/>
     <path d="M22 4H25V7H28V10H25V13H22V10H19V7H22Z"/>
