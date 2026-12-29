@@ -1,5 +1,6 @@
 package io.github.aiexile.flykit
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -7,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -15,8 +17,12 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import android.widget.TextView
+import androidx.core.animation.doOnEnd
 import androidx.core.graphics.withClip
+import androidx.core.view.doOnPreDraw
+import androidx.core.view.forEach
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
@@ -26,6 +32,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 internal fun Context.dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+private const val COLUMNS = 4
+private const val FOLDED_CELLS = 2 * COLUMNS
+private const val TILE_HEIGHT = 78
 
 internal class MenuStyle(context: Context) {
     val dark = context.resources.configuration.isNightModeActive
@@ -48,11 +58,12 @@ internal sealed interface MenuRow {
             val term = query.trim().lowercase(Locale.ROOT)
             val tools = if (term.isEmpty()) page.tools else page.tools.filter { it.matches(term) }
             val apps = if (term.isEmpty()) page.apps else page.apps.filter { it.matches(term) }
-            val fold = term.isEmpty() && tools.size > 8
+            val fold = term.isEmpty() && tools.size > FOLDED_CELLS
             if (tools.isNotEmpty()) {
                 add(Heading("工具"))
-                for (item in if (fold && !expanded) tools.take(7) else tools) add(Entry(item))
-                if (fold) add(Folder(expanded, tools.drop(7).take(4)))
+                val visible = if (fold && !expanded) tools.take(FOLDED_CELLS - 1) else tools
+                for (item in visible) add(Entry(item))
+                if (fold) add(Folder(expanded, tools.drop(FOLDED_CELLS - 1).take(4)))
             }
             if (apps.isNotEmpty()) {
                 add(Heading("应用"))
@@ -213,11 +224,19 @@ internal class MenuGrid(
 
     private var rows: List<MenuRow> = emptyList()
     private var selection: List<Zoom.Item>? = null
+    private var folderMotion: ValueAnimator? = null
+    private var extraSpace = 0
 
     fun createView(context: Context) = RecyclerView(context, null, 0).apply {
-        layoutManager = GridLayoutManager(context, 4).apply {
+        layoutManager = object : GridLayoutManager(context, COLUMNS) {
+            // Keep the apps sliding below the fold attached until the motion ends.
+            override fun calculateExtraLayoutSpace(state: RecyclerView.State, space: IntArray) {
+                super.calculateExtraLayoutSpace(state, space)
+                space[1] = maxOf(space[1], extraSpace)
+            }
+        }.apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-                override fun getSpanSize(position: Int) = if (rows[position] is MenuRow.Heading) 4 else 1
+                override fun getSpanSize(position: Int) = if (rows[position] is MenuRow.Heading) COLUMNS else 1
             }
         }
         itemAnimator = null
@@ -225,16 +244,76 @@ internal class MenuGrid(
         setPadding(context.dp(6), 0, context.dp(6), context.dp(12))
         clipToPadding = false
         setItemViewCacheSize(8)
+        addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) endMotion()
+            }
+        })
         adapter = this@MenuGrid
+    }
+
+    fun animateFolder(list: RecyclerView, page: MenuCache.Page, expand: Boolean) {
+        val target = if (expand) MenuRow.rows(page, "", true) else page.collapsed
+        if (!list.isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) return submit(target)
+        list.stopScroll()
+        if (expand) submit(target)
+        // Both directions use the expanded layout. Only commit the folded rows
+        // after the icons have withdrawn, so the app heading moves continuously.
+        // Position zero is the heading. The collapse button follows the last tool.
+        val collapsePosition = page.tools.size + 1
+        val extraRows = (collapsePosition - FOLDED_CELLS + COLUMNS - 1) / COLUMNS
+        val height = list.context.dp(TILE_HEIGHT)
+        val visible = Rect()
+        extraSpace = extraRows * height
+        list.requestLayout()
+        fun frame(progress: Float) {
+            list.forEach { child ->
+                val position = list.getChildAdapterPosition(child)
+                if (position <= FOLDED_CELLS) return@forEach
+                if (position > collapsePosition) {
+                    child.translationY = (progress - 1f) * extraSpace
+                } else {
+                    val row = (position - FOLDED_CELLS - 1) / COLUMNS
+                    val reveal = (progress * extraRows - row).coerceIn(0f, 1f)
+                    child.alpha = reveal
+                    child.translationY = if (position == collapsePosition) 0f else (reveal - 1f) * height * .2f
+                    // Keep the moving app heading clear of the incoming tool labels.
+                    if (reveal < 1f) {
+                        visible.set(0, 0, child.width, (reveal * height - child.translationY).roundToInt())
+                        child.clipBounds = visible
+                    } else child.clipBounds = null
+                }
+            }
+        }
+        val motion = if (expand) ValueAnimator.ofFloat(0f, 1f) else ValueAnimator.ofFloat(1f, 0f)
+        folderMotion = motion
+        motion.duration = if (expand) 300 else 230
+        motion.interpolator = PathInterpolator(.24f, .1f, .24f, 1f)
+        motion.addUpdateListener { frame(it.animatedValue as Float) }
+        // The first update may precede RecyclerView binding the expanded rows.
+        list.doOnPreDraw { if (folderMotion === motion) frame(motion.animatedValue as Float) }
+        motion.doOnEnd {
+            // Leave the apps at their folded position until onBind replaces the rows.
+            extraSpace = 0
+            folderMotion = null
+            if (!expand) submit(target) else list.requestLayout()
+        }
+        motion.start()
+    }
+
+    fun endMotion() {
+        folderMotion?.end()
     }
 
     @SuppressLint("NotifyDataSetChanged")
     fun submit(items: List<MenuRow>) {
+        endMotion()
         rows = items
         notifyDataSetChanged()
     }
 
     fun select(draft: List<Zoom.Item>?) {
+        endMotion()
         selection = draft
         notifyItemRangeChanged(0, itemCount, "selection")
     }
@@ -253,18 +332,22 @@ internal class MenuGrid(
             isAccessibilityHeading = true
         } else MenuTile(context, style)
         view.layoutParams = RecyclerView.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, context.dp(if (viewType == 0) 36 else 78),
+            ViewGroup.LayoutParams.MATCH_PARENT, context.dp(if (viewType == 0) 36 else TILE_HEIGHT),
         )
         return Holder(view)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
+        holder.itemView.alpha = 1f
+        holder.itemView.translationY = 0f
+        holder.itemView.clipBounds = null
         val row = rows[position]
         if (row is MenuRow.Heading) {
             (holder.itemView as TextView).text = row.title
         } else {
             val index = if (row is MenuRow.Entry) selection?.indexOfFirst { it.id == row.item.id } else null
             (holder.itemView as MenuTile).bind(row, index, scope, cache, pinned) {
+                if (folderMotion != null && position >= FOLDED_CELLS) return@bind
                 if (row is MenuRow.Entry) choose(row.item) else toggleFolder()
             }
         }

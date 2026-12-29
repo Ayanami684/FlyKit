@@ -12,10 +12,12 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowManager.LayoutParams
 import android.widget.EditText
 import android.widget.TextView
 import androidx.core.view.descendants
 import androidx.recyclerview.widget.RecyclerView
+import java.time.Duration
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -25,7 +27,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], manifest = Config.NONE, qualifiers = "w360dp-h800dp-xxhdpi")
@@ -193,7 +197,7 @@ class NativeMenuTest {
     }
 
     @Test fun nativeWindowCanOpenAndDismiss() {
-        val window = MenuWindow(app, zoom, snapshot) { actions.add(it) }
+        val window = MenuWindow(app, zoom, snapshot, fromLeft = true) { actions.add(it) }
         try {
             window.open {}
             assertTrue(window.isShowing)
@@ -207,7 +211,7 @@ class NativeMenuTest {
     }
 
     @Test fun attachedDialogSearchSelectsApp() {
-        val dialog = MenuWindow(app, zoom, snapshot) { actions.add(it) }
+        val dialog = MenuWindow(app, zoom, snapshot, fromLeft = false) { actions.add(it) }
         try {
             dialog.open {}
             val window = dialog.window!!
@@ -224,7 +228,165 @@ class NativeMenuTest {
             editor.setText("app 72")
             main.idle()
             root.descendants.filterIsInstance<MenuTile>().single().performClick()
+            main.idleFor(Duration.ofMillis(350))
             assertEquals(listOf("demo.72"), actions)
+        } finally {
+            dialog.dispose()
+        }
+    }
+
+    private fun advanceFrames(count: Int) {
+        val main = shadowOf(Looper.getMainLooper())
+        repeat(count) { main.idleFor(Duration.ofMillis(16)) }
+    }
+
+    @Test fun tappedWheelStopsInputWithoutDroppingFocusAndFadesUnderMenu() {
+        ShadowChoreographer.setPaused(true)
+        val swipe = Swipe.begin(350f, 790f, 360f, 800f, Swipe.BOTH, 48f)
+        val wheel = StripView(app, snapshot, swipe, 310f, 640f, 3f, GestureTrace(0))
+        try {
+            wheel.show()
+            advanceFrames(25)
+            wheel.waitForTap { fail("Wheel selection already handled") }
+            advanceFrames(2)
+            wheel.releaseForMenu()
+            val flags = (wheel.layoutParams as LayoutParams).flags
+            assertTrue(flags and LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+            assertEquals(0, flags and LayoutParams.FLAG_NOT_FOCUSABLE)
+            wheel.closeForMenu(true)
+            advanceFrames(4)
+            assertTrue(wheel.alpha > 0f && wheel.alpha < 1f)
+            advanceFrames(7)
+            assertFalse(wheel.isAttachedToWindow)
+        } finally {
+            wheel.close()
+        }
+    }
+
+    @Test fun menuScalesFromGestureSideAndClosesOnceEvenWhenInterrupted() {
+        ShadowChoreographer.setPaused(true)
+        for (left in listOf(true, false)) {
+            val dialog = MenuWindow(app, zoom, snapshot, left) { actions.add(it) }
+            try {
+                dialog.open {}
+                val card = dialog.window!!.decorView
+                assertEquals(0f, card.alpha, .001f)
+                assertTrue(card.scaleX < 1f)
+                val background = card.background
+                advanceFrames(5)
+                assertSame(background, card.background)
+                assertEquals(if (left) 0f else card.width.toFloat(), card.pivotX, .01f)
+                assertEquals(card.height.toFloat(), card.pivotY, .01f)
+                val scale = card.scaleX
+                assertTrue(scale > 0f && scale < 1f)
+                assertEquals(scale, card.scaleY, .01f)
+                dialog.cancel()
+                dialog.cancel()
+                advanceFrames(6)
+                assertTrue(card.scaleX < scale)
+                assertTrue(actions.isEmpty())
+                advanceFrames(14)
+                assertEquals(listOf<String?>(null), actions)
+                actions.clear()
+            } finally {
+                dialog.dispose()
+            }
+        }
+    }
+
+    @Test fun screenshotWaitsForRemovalAndForcedCloseDropsPendingSelection() {
+        ShadowChoreographer.setPaused(true)
+        for (interrupt in listOf(true, false)) {
+            var released = 0
+            val menu = MoreMenu(app, zoom, snapshot, true, GestureTrace(0), 0, { released++ }) {
+                assertFalse(ShadowDialog.getLatestDialog().isShowing)
+                actions.add(it)
+            }
+            try {
+                menu.show()
+                advanceFrames(25)
+                val dialog = ShadowDialog.getLatestDialog() as MenuWindow
+                val card = dialog.window!!.decorView as ViewGroup
+                assertEquals(1f, card.scaleX, .01f)
+                card.descendants.filterIsInstance<MenuTile>().first { it.contentDescription == "截屏" }.performClick()
+                dialog.cancel()
+                advanceFrames(5)
+                assertTrue(dialog.isShowing)
+                assertTrue(actions.isEmpty())
+                if (interrupt) menu.close()
+                advanceFrames(15)
+                assertFalse(dialog.isShowing)
+                assertEquals(if (interrupt) emptyList() else listOf(SidebarTool.SHOT.id), actions)
+                assertEquals(1, released)
+            } finally {
+                menu.close()
+                advanceFrames(2)
+            }
+        }
+    }
+
+    @Test fun folderMovesAppsInBothDirectionsAndSearchInterruptsMotion() {
+        ShadowChoreographer.setPaused(true)
+        val dialog = MenuWindow(app, zoom, snapshot, fromLeft = true) { actions.add(it) }
+        try {
+            dialog.open {}
+            advanceFrames(25)
+            val root = dialog.window!!.decorView as ViewGroup
+            fun heading() = root.descendants.filterIsInstance<TextView>().first { it.text == "应用" }
+            fun cell(label: String) = root.descendants.filterIsInstance<MenuTile>()
+                .first { it.contentDescription == label }
+            val list = root.descendants.filterIsInstance<RecyclerView>().single()
+            list.scrollBy(0, app.dp(24))
+            advanceFrames(2)
+            val folded = heading().y
+            val expandX = cell("展开").x
+            val expandY = cell("展开").y
+            fun checkButton() {
+                val toggle = root.descendants.filterIsInstance<MenuTile>().single {
+                    it.contentDescription == "展开" || it.contentDescription == "收起"
+                }
+                if (toggle.contentDescription == "展开") {
+                    assertEquals(expandX, toggle.x, .01f)
+                    assertEquals(expandY, toggle.y, .01f)
+                } else {
+                    assertEquals(list.getChildAdapterPosition(heading()) - 1, list.getChildAdapterPosition(toggle))
+                    assertTrue(toggle.y > expandY)
+                    assertEquals(heading().top, toggle.bottom)
+                    assertEquals(0f, toggle.translationY, .01f)
+                }
+            }
+            cell("展开").performClick()
+            advanceFrames(1)
+            checkButton()
+            assertEquals(0f, cell("收起").alpha, .01f)
+            advanceFrames(5)
+            val opening = heading().y
+            assertTrue(cell("AI 语音摘记").alpha > cell("收起").alpha)
+            repeat(22) { advanceFrames(1); checkButton() }
+            val expanded = heading().y
+            assertTrue(opening > folded && opening < expanded)
+            assertEquals(1f, cell("收起").alpha, .01f)
+            assertEquals(expandY, cell("便签速记").y, .01f)
+            cell("收起").performClick()
+            var previous = expanded
+            repeat(25) {
+                advanceFrames(1)
+                checkButton()
+                assertTrue(heading().y <= previous + .01f)
+                previous = heading().y
+            }
+            assertEquals(folded, heading().y, .01f)
+            cell("展开").performClick()
+            advanceFrames(6)
+            val prompt = root.descendants.filterIsInstance<TextView>().first { it.text == "搜索工具或应用" }
+            (prompt.parent as View).performClick()
+            root.descendants.filterIsInstance<EditText>().single().setText("App 72")
+            advanceFrames(25)
+            assertEquals(0f, heading().translationY, .01f)
+            val result = root.descendants.filterIsInstance<MenuTile>().single()
+            assertEquals("App 72", result.contentDescription)
+            assertEquals(1f, result.alpha, .01f)
+            assertNull(result.clipBounds)
         } finally {
             dialog.dispose()
         }

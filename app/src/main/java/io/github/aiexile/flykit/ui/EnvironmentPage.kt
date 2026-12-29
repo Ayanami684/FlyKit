@@ -50,7 +50,7 @@ internal fun EnvironmentPage() {
         Divider()
         SettingRow("模块版本", "FlyKit ${BuildConfig.VERSION_NAME} · libxposed API ${XposedService.API_102}")
         Divider()
-        ScopeRow("侧滑手势作用域", ModuleScope.Gesture)
+        ScopeRow("侧滑手势与小窗关闭作用域", ModuleScope.Gesture)
         Divider()
         ScopeRow("小窗缩放作用域", ModuleScope.Resize, last = true)
     }

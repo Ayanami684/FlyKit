@@ -56,9 +56,18 @@ WM = "Lcom/android/server/wm/"
 CAPTION = WM+"FlexibleCaptionView;"
 REGIONS = WM+"FlexibleCaptionViewTouchRegionMgr;"
 TASK_CAPTION = WM+"FlexibleTaskCaptionView;"
+FLEX_TASK = "Lcom/oplus/flexibletask/FlexibleTaskManager;"
+FLEX_UTILS = "Lcom/oplus/flexibletask/utils/FlexibleUtils;"
+TASK = "Landroid/app/ActivityManager$RunningTaskInfo;"
 SIDE_FIELDS = {f"m{side}Edge{area}ScaleBoundRegion" for side in ("Left", "Right")
                for area in ("", "Inside", "Outside")}
 METHODS = {
+    "onFlexibleTaskAppeared": FLEX_TASK+".onFlexibleTaskAppeared("+TASK+"Landroid/view/SurfaceControl;)V",
+    "onFlexibleTaskChanged": FLEX_TASK+".onFlexibleTaskChanged("+TASK+"Landroid/view/SurfaceControl;)V",
+    "onFlexibleTaskVanished": FLEX_TASK+".onFlexibleTaskVanished("+TASK+")V",
+    "getFlexibleTaskScaleBounds": FLEX_UTILS+".getFlexibleTaskScaleBounds("+TASK+")Landroid/graphics/Rect;",
+    "getFlexibleTaskState": FLEX_UTILS+".getFlexibleTaskState("+TASK+")I",
+    "notifyFlexibleTaskEvent": FLEX_UTILS+".notifyFlexibleTaskEvent(IILandroid/os/Bundle;)V",
     "onMotionEventImpl": DETECTOR+".onMotionEventImpl(Landroid/view/MotionEvent;Ljava/util/Map;)V",
     "shouldRespondToGesture": DETECTOR+".shouldRespondToGesture()Z",
     "getInstance": ZOOM+".getInstance()"+ZOOM,
@@ -78,13 +87,16 @@ METHODS = {
     "getBottomGestureAreaHeight": ZONES+".getBottomGestureAreaHeight()I",
     "notifyInjectEvent": INJECTOR+".notifyInjectEvent(Landroid/view/MotionEvent;Landroid/view/MotionEvent;)V",
 }
-FIELDS = {"INSTANCE":GAME, "isInGameMode":"Z", "mDisplaySize":"Landroid/graphics/Point;",
+FIELDS = {"FLEXIBLE_TASK_CLOSE_EVENT":"I", "FLEXIBLE_DEFAULT_STATE":"I", "userId":"I",
+          "isFocused":"Z", "displayId":"I",
+          "INSTANCE":GAME, "isInGameMode":"Z", "mDisplaySize":"Landroid/graphics/Point;",
           "mContext":"Landroid/content/Context;", "mIsBackGestureAllowed":"Z", "mDisabledForQuickstep":"Z",
           "mPipExcludedBounds":"Landroid/graphics/Rect;", "mSysUiFlags":"J", "topActivityType":"I",
           "mSideGestureConfiguration":ZONES, "mDisplayId":"I", "mGestureUIHandler":"Landroid/os/Handler;",
           "inputMonitorCompat":COMPAT, "mInputMonitor":"Landroid/view/InputMonitor;"}
 OWNERS = {"INSTANCE":GAME, "isInGameMode":GAME_BASE, "inputMonitorCompat":HANDLER, "mInputMonitor":COMPAT,
-          "topActivityType":"Landroid/app/ActivityManager$RunningTaskInfo;"}
+          "topActivityType":TASK, "userId":TASK, "displayId":TASK, "isFocused":TASK,
+          "FLEXIBLE_TASK_CLOSE_EVENT":FLEX_UTILS, "FLEXIBLE_DEFAULT_STATE":FLEX_UTILS}
 
 
 def check(ok, name):
@@ -129,15 +141,20 @@ if __name__ == "__main__":
     for name in [*SIDE_FIELDS, "updateTouchRegionInFlexible", "disableSideResize",
                  *(c[1:-1].replace("/", ".") for c in (CAPTION, REGIONS, TASK_CAPTION))]:
         check(name in strings, name)
-    for name in [*METHODS, *FIELDS, "extra_window_mode", DETECTOR[1:-1].replace("/","."),
+    for name in [*METHODS, *FIELDS, "outsideDismiss", "notify_event_async", "FlyKit.Outside",
+                 "FlyKit.OutsideDouble", COMPAT[1:-1].replace("/","."),
+                 FLEX_TASK[1:-1].replace("/","."), FLEX_UTILS[1:-1].replace("/","."),
+                 "extra_window_mode", DETECTOR[1:-1].replace("/","."),
                  ZOOM[1:-1].replace("/","."), SPLIT[1:-1].replace("/","."), "com.oplus.wrapper.app.ActivityManager",
                  GAME[1:-1].replace("/","."), GAME_BASE[1:-1].replace("/","."),
                  HANDLER[1:-1].replace("/","."), LISTENER[1:-1].replace("/","."), INJECTOR[1:-1].replace("/",".")]:
         check(name in strings, name)
     print("Module metadata, entry class, scope and reflection names OK")
     classes, methods, fields, strings = inspect(sys.argv[2])
-    for cls in (DETECTOR,HANDLER,COMPAT,LISTENER,RECEIVER,ZONES,INJECTOR,GAME,GAME_BASE):
+    for cls in (DETECTOR,HANDLER,COMPAT,LISTENER,RECEIVER,ZONES,INJECTOR,GAME,GAME_BASE,FLEX_TASK,FLEX_UTILS):
         check(cls in classes, cls)
+    check(FLEX_TASK+".mContext:Landroid/content/Context;" in fields, "FlexibleTaskManager context")
+    check("notify_event_async" in strings, "native small-window menu event")
     signatures = [*METHODS.values(), RECEIVER+".dispose()V", SPLIT+".getInstance()"+SPLIT]
     for method in signatures:
         check(method in methods, method)

@@ -18,7 +18,7 @@
 
 | 功能 | 作用域 | 首次授权或更新对应代码后 |
 | --- | --- | --- |
-| 侧滑手势和轮盘 | 系统界面 `com.android.systemui` | 重启系统界面 |
+| 侧滑手势、轮盘和点击小窗外部关闭 | 系统界面 `com.android.systemui` | 重启系统界面 |
 | 禁用左右边缘缩放 | 系统框架 `system` | 软重启 Android |
 
 「功能」页右上角的环形箭头只会重启系统界面。更新模块后先打开一次 FlyKit，再重启相应进程。「设置 → 诊断 → 重新检测」会查询当前系统界面，旧进程可能无法回应新版诊断。
@@ -96,6 +96,15 @@ python checks/check_apk.py app/build/outputs/apk/debug/app-debug.apk '<目标固
 真机脚本 `python checks/device_swipes.py <设备序列号>` 会打开设置页并执行 10 次滑动，只适用于已解锁、1216 × 2640、560 dpi 的 PLZ110。先启用双侧手势并配置至少一个快捷应用，运行期间保持手机空闲。
 
 手动检查自动停用时，在桌面、最近任务、系统通话界面和分屏中分别从左右下角斜滑，再从普通应用展开通知栏和控制中心重复测试。各场景均应保留系统手势且不出现轮盘。每次回到普通应用或收起面板后，轮盘应恢复。另检查普通拨号页和悬浮小窗，确认仍能触发。
+
+### 点击小窗外部关闭
+
+[OutsideDismiss](../app/src/main/java/io/github/aiexile/flykit/OutsideDismiss.java) 监听 SystemUI 的 FlexibleTaskManager，在主屏幕上跟踪主用户获得焦点的普通小窗。关闭时按原生菜单的方式发送 `FLEXIBLE_TASK_CLOSE_EVENT`，保留最近任务。[OutsideTap](../app/src/main/java/io/github/aiexile/flykit/OutsideTap.java) 排除所有可见小窗、拖动手柄、缩放区域、系统栏和输入法。拖动、长按和多指操作会取消点击识别。
+
+- 单击模式使用 [OutsideTapView](../app/src/main/java/io/github/aiexile/flykit/OutsideTapView.java) 从按下开始拦截外部触摸。
+- 双击模式使用 [OutsideDoubleTap](../app/src/main/java/io/github/aiexile/flykit/OutsideDoubleTap.java) 独立监听主屏幕输入，不添加拦截窗口。首次点击导致焦点转移到下层时，只要原小窗仍然可见且处于普通状态，就继续跟踪。第二次按下符合时间和距离条件时调用 `pilferPointers()`，抬起后确认是点击才关闭。第一下会传给下层，第二下的拦截取决于分发时序。第二下改为拖动时不会关闭小窗，但该次触摸可能已被接管。
+
+真机验证时，在 FlyKit「功能」页用小窗打开计算器。单击模式下，点「设置」应只关闭计算器。双击模式下，点「设置」应切换页面并保留计算器，从小窗下方上滑应滚动列表。再双击「功能」应切换页面并关闭计算器。重复测试移动、缩放、切换焦点、输入法和熄屏解锁。关闭功能或收起计算器后，用 `adb shell dumpsys input` 确认 `FlyKit.Outside` 和 `FlyKit.OutsideDouble` 均已移除。
 
 ### 小窗缩放
 

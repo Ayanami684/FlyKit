@@ -150,10 +150,11 @@ internal fun ChoiceRow(
     onSelect: (String) -> Unit,
     first: Boolean = false,
     last: Boolean = false,
+    enabled: Boolean = true,
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
-    FeatureLink(title, summary, icon = icon, first = first, last = last) { open = true }
-    if (open) {
+    FeatureLink(title, summary, icon = icon, first = first, last = last, enabled = enabled) { open = true }
+    if (open && enabled) {
         val backdrop = rememberCouiWindowBackdrop()
         val material = if (CouiDialogDefaults.isMaterialSupported() && backdrop != null) {
             CouiDialogDefaults.material(CouiTheme.isDark)

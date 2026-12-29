@@ -67,10 +67,7 @@ internal class MoreMenuContent(
         isVisible = false
         setOnClickListener { editor?.text?.clear() }
     }
-    private val grid = MenuGrid(style, scope, cache, pinned, ::choose) {
-        expanded = !expanded
-        filter()
-    }
+    private val grid = MenuGrid(style, scope, cache, pinned, ::choose, ::toggleFolder)
     private val list = grid.createView(context)
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -138,6 +135,13 @@ internal class MoreMenuContent(
         val inset = if (compact) 4 else 18
         column.setPadding(0, context.dp(inset), 0, 0)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun toggleFolder() {
+        val page = cache.page ?: return
+        if (query.isNotBlank()) return
+        expanded = !expanded
+        grid.animateFolder(list, page, expanded)
     }
 
     private fun filter() {
@@ -261,6 +265,7 @@ internal class MoreMenuContent(
     }
 
     fun dispose() {
+        grid.endMotion()
         scope.cancel()
         hideKeyboard()
         list.stopScroll()

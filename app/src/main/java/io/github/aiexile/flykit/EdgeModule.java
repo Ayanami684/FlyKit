@@ -49,6 +49,11 @@ public final class EdgeModule extends XposedModule {
     @Override public void onPackageReady(PackageReadyParam p) {
         if (!host || installed || !Zoom.HOST.equals(p.getPackageName()) || Build.VERSION.SDK_INT != 37) return;
         try {
+            OutsideDismiss.install(this, p.getClassLoader());
+        } catch (Throwable t) {
+            log(Log.WARN, Zoom.TAG, "Outside tap control unavailable", t);
+        }
+        try {
             loader = p.getClassLoader();
             Class<?> type = Class.forName(DETECTOR, false, loader);
             context = field(type, "mContext");
@@ -630,7 +635,7 @@ public final class EdgeModule extends XposedModule {
                 if (more) {
                     if (!zoom.unlocked() || zoom.currentUserId()!=0) { wheel.close(); return; }
                     try {
-                        menu=new MoreMenu(window,zoom,config,session,selectedAt,wheel::close,choice -> {
+                        menu=new MoreMenu(window,zoom,config,origin.left,session,selectedAt,wheel::closeForMenu,choice -> {
                             clear();
                             // Saving shortcuts refreshes the wheel while this menu stays open.
                             Zoom.Config current=zoom.config;

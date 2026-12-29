@@ -142,25 +142,36 @@ final class StripView extends View {
         return true;
     }
 
-    private void stopInput() {
+    private void stopInput(boolean openingMenu) {
         if (tapListener!=null) {
             releaseTap();
             WindowManager.LayoutParams lp=(WindowManager.LayoutParams)getLayoutParams();
-            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-            lp.flags &= ~WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+            lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            // Let the dialog take focus directly from the tap wheel. Otherwise
+            // the underlying app briefly regains focus between the two windows.
+            if (!openingMenu) {
+                lp.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                lp.flags &= ~WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+            }
             wm.updateViewLayout(this,lp);
         }
     }
 
     void releaseForMenu() {
-        stopInput();
+        stopInput(true);
         // A stalled SystemUI main thread must never leave the wheel on screen.
         postDelayed(this::close,250);
     }
 
+    void closeForMenu(boolean fade) {
+        if (closed) return;
+        if (!fade || !isAttachedToWindow()) { close(); return; }
+        animate().alpha(0f).setDuration(110).withEndAction(this::close).start();
+    }
+
     void dismiss() {
         trace.mark("wheel dismiss");
-        stopInput();
+        stopInput(false);
         long now = SystemClock.uptimeMillis();
         end = Math.max(now,start+380);
         if (selected >= 0) mark(selected,now);
