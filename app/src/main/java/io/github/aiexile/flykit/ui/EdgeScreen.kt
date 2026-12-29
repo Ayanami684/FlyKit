@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
@@ -40,6 +41,7 @@ import com.itos.coui.shape.CouiShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
+import io.github.aiexile.flykit.CornerRadii
 import io.github.aiexile.flykit.EdgeSettings
 import io.github.aiexile.flykit.R
 import io.github.aiexile.flykit.SidebarTool
@@ -150,6 +152,7 @@ internal fun EdgeScreen(
                                 destination = DetailPage.Preview,
                             ) { open(DetailPage.Preview) }
                         }
+                        Group(title = "系统小窗") { SideResizeSwitch() }
                     },
                     settings = { EnvironmentPage() },
                 )
@@ -162,7 +165,7 @@ internal fun EdgeScreen(
                     )
                     Panel.Help -> CouiAlertDialog(
                         visible = true, title = "使用说明",
-                        message = "在 LSPosed 中启用模块，勾选「系统界面」并重启系统界面。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n游戏模式和游戏应用中自动停用。小窗和工具支持情况由系统决定。",
+                        message = "在 LSPosed 中启用模块，勾选「系统界面」并重启系统界面。\n\n要禁用小窗左右边缘缩放，还需勾选「系统框架」并软重启。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n游戏模式和游戏应用中自动停用。小窗和工具支持情况由系统决定。",
                         confirmText = "知道了", onConfirm = dismiss, onDismiss = dismiss,
                     )
                     Panel.Exclusions -> ExclusionPicker(
@@ -191,7 +194,14 @@ internal fun AppIcon(app: AppEntry, modifier: Modifier = Modifier, size: Dp = 34
 internal fun Modifier.shortcutIcon(edge: Dp): Modifier = size(edge).clip(CouiShape(edge * .26f))
 
 @Composable
+internal fun rememberCornerRadii(): CornerRadii {
+    val context = LocalContext.current
+    return remember(context, LocalConfiguration.current) { CornerRadii.read(context) }
+}
+
+@Composable
 private fun TriggerPreview(side: Int, dismiss: () -> Unit) {
+    val radii = rememberCornerRadii()
     val accent = CouiTheme.colorScheme.accentOnSurface
     Box(
         Modifier.fillMaxSize().background(CouiTheme.colorScheme.surface)
@@ -199,9 +209,9 @@ private fun TriggerPreview(side: Int, dismiss: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val radius = EdgeSettings.CORNER_DP.dp.toPx()
             for (corner in 1..2) {
                 if (side != 0 && side != corner) continue
+                val radius = radii.forSide(corner == EdgeSettings.LEFT).dp.toPx()
                 withTransform({
                     translate(if (corner == 1) 0f else size.width, size.height)
                     if (corner == 2) scale(-1f, 1f, Offset.Zero)

@@ -31,7 +31,6 @@ internal data class EdgeSettings(
         const val MAX_APPS = Swipe.MAX
         const val BOTH = Swipe.BOTH
         const val LEFT = Swipe.LEFT
-        val CORNER_DP = Swipe.CORNER
         val DISTANCE_DP = Swipe.DRAW_DISTANCE.toInt()
 
         fun read(store: SharedPreferences, self: String): EdgeSettings {

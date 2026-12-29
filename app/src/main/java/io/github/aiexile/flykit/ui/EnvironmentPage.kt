@@ -8,16 +8,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import io.github.aiexile.flykit.BuildConfig
+import io.github.aiexile.flykit.LogExport
 import io.github.aiexile.flykit.ScopeDiagnostics
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun EnvironmentPage() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var collecting by remember { mutableStateOf(false) }
+    var saved by rememberSaveable { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(true) }
     var report by remember { mutableStateOf<Bundle?>(null) }
@@ -37,7 +45,9 @@ internal fun EnvironmentPage() {
         Divider()
         SettingRow("模块版本", "FlyKit ${BuildConfig.VERSION_NAME} · libxposed API 101")
         Divider()
-        SettingRow("作用域", "系统界面 · ${ScopeDiagnostics.HOST}", last = true)
+        SettingRow("侧滑手势作用域", "系统界面 · ${ScopeDiagnostics.HOST}")
+        Divider()
+        SettingRow("小窗缩放作用域", "系统框架 · system", last = true)
     }
     Group(title = "设备信息") {
         SettingRow("当前设备", "${Build.MANUFACTURER} ${Build.MODEL}", first = true)
@@ -63,6 +73,23 @@ internal fun EnvironmentPage() {
         SettingRow("系统界面", status, first = true)
         Divider()
         SettingRow("重新检测", "向当前系统界面请求运行状态", enabled = !checking,
-            onClick = { attempt++ }, last = true)
+            onClick = { attempt++ })
+        Divider()
+        SettingRow("收集详细日志", when {
+            collecting -> "正在保存手势和系统动画记录…"
+            else -> saved ?: "闪屏或误滑后点击，保存到下载/FlyKit。会请求 Root 补充系统记录，仅保存在本机。"
+        }, enabled = !collecting, last = true, onClick = {
+            collecting = true
+            scope.launch {
+                try {
+                    saved = LogExport.save(context.contentResolver)
+                } catch (_: Exception) {
+                    ensureActive()
+                    saved = "保存失败，请检查可用空间后重试"
+                } finally {
+                    collecting = false
+                }
+            }
+        })
     }
 }

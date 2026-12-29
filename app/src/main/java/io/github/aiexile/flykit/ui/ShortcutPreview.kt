@@ -54,6 +54,7 @@ internal fun ShortcutPreview(
         context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
     }
     val density = LocalDensity.current.density
+    val triggerRadius = rememberCornerRadii().forSide(left)
     val colors = CouiTheme.colorScheme
     val accent = colors.accentOnSurface
     val more = remember(context) {
@@ -63,9 +64,9 @@ internal fun ShortcutPreview(
         modifier.clip(CouiShape(22.dp)).background(colors.surface)
             .background(Brush.verticalGradient(listOf(accent.copy(alpha = .04f), accent.copy(alpha = .13f)))),
     ) {
-        val layout = remember(display, density, left, apps.size, maxWidth, maxHeight) {
+        val layout = remember(display, density, left, apps.size, maxWidth, maxHeight, triggerRadius) {
             ShortcutLayout(display.width() / density, display.height() / density, left,
-                apps.size.takeIf { it > 0 } ?: 4, maxWidth.value, maxHeight.value)
+                apps.size.takeIf { it > 0 } ?: 4, maxWidth.value, maxHeight.value, triggerRadius)
         }
         Canvas(Modifier.matchParentSize()) {
             val r = layout.corner.dp.toPx()

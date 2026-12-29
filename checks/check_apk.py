@@ -51,6 +51,12 @@ RECEIVER = SHARED+"InputChannelCompat$InputEventReceiver;"
 INJECTOR = "Lcom/oplus/systemui/navigationbar/gesture/OplusInputInjector;"
 GAME = "Lcom/oplus/systemui/navigationbar/observer/OplusGameModeObserver;"
 GAME_BASE = "Lcom/oplus/systemui/statusbar/observer/GameModeObserver;"
+WM = "Lcom/android/server/wm/"
+CAPTION = WM+"FlexibleCaptionView;"
+REGIONS = WM+"FlexibleCaptionViewTouchRegionMgr;"
+TASK_CAPTION = WM+"FlexibleTaskCaptionView;"
+SIDE_FIELDS = {f"m{side}Edge{area}ScaleBoundRegion" for side in ("Left", "Right")
+               for area in ("", "Inside", "Outside")}
 METHODS = {
     "onMotionEventImpl": DETECTOR+".onMotionEventImpl(Landroid/view/MotionEvent;Ljava/util/Map;)V",
     "shouldRespondToGesture": DETECTOR+".shouldRespondToGesture()Z",
@@ -61,6 +67,7 @@ METHODS = {
     "setIsBackGestureAllowed": DETECTOR+".setIsBackGestureAllowed(Z)V",
     "pilferPointers": "Landroid/view/InputMonitor;.pilferPointers()V",
     "getInputReceiver": COMPAT+".getInputReceiver(Landroid/os/Looper;Landroid/view/Choreographer;"+LISTENER+")"+RECEIVER,
+    "setBatchingEnabled": RECEIVER+".setBatchingEnabled(Z)V",
     "onInputEvent": LISTENER+".onInputEvent(Landroid/view/InputEvent;)V",
     "<init>": COMPAT+".<init>(Ljava/lang/String;I)V",
     "dispose": COMPAT+".dispose()V",
@@ -71,7 +78,7 @@ METHODS = {
 }
 FIELDS = {"INSTANCE":GAME, "isInGameMode":"Z", "mDisplaySize":"Landroid/graphics/Point;",
           "mContext":"Landroid/content/Context;", "mIsBackGestureAllowed":"Z", "mDisabledForQuickstep":"Z",
-          "mExcludeRegion":"Landroid/graphics/Region;", "mPipExcludedBounds":"Landroid/graphics/Rect;",
+          "mPipExcludedBounds":"Landroid/graphics/Rect;",
           "mSideGestureConfiguration":ZONES, "mDisplayId":"I", "mGestureUIHandler":"Landroid/os/Handler;",
           "inputMonitorCompat":COMPAT, "mInputMonitor":"Landroid/view/InputMonitor;"}
 OWNERS = {"INSTANCE":GAME, "isInGameMode":GAME_BASE, "inputMonitorCompat":HANDLER, "mInputMonitor":COMPAT}
@@ -83,13 +90,13 @@ def check(ok, name):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: python checks/check_apk.py module.apk SystemUI.apk")
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("Usage: python checks/check_apk.py module.apk SystemUI.apk [oplus-services.jar]")
     with ZipFile(sys.argv[1]) as archive:
         def meta(name):
             return archive.read("META-INF/xposed/"+name).decode().strip()
         check(meta("java_init.list") == "io.github.aiexile.flykit.EdgeModule", "entry point")
-        check(meta("scope.list") == "com.android.systemui", "exclusive SystemUI scope")
+        check(set(meta("scope.list").splitlines()) == {"com.android.systemui", "system"}, "module scopes")
         check("staticScope=true" in meta("module.prop"), "static scope")
         check(archive.read("assets/flyme_more.png").startswith(b"\x89PNG\r\n\x1a\n"), "more icon")
         # Optimized resources get short paths. Verify the actual day/night clips instead.
@@ -99,14 +106,19 @@ if __name__ == "__main__":
         check("7c3e719e5c3402307f3bbdd98432f8affd07e978e792db16141fa0f61aa7b556" in clips, "Flyme night guide")
     classes, _, _, strings = inspect(sys.argv[1])
     check("Lio/github/aiexile/flykit/EdgeModule;" in classes, "module class")
-    for name in ["SettingsActivity", "ConfigProvider", "MoreMenu", "SidebarTool", "ui/IrisPagesKt"]:
+    for name in ["SettingsActivity", "ConfigProvider", "MoreMenu", "SidebarTool", "ui/IrisPagesKt",
+                 "GestureTrace", "GestureReport", "LogExport"]:
         check("Lio/github/aiexile/flykit/"+name+";" in classes, name)
     for value in ["FlyKit.More", "saveShortcuts", "com.coloros.smartsidebar",
                   "content://io.github.aiexile.flykit.settings/selection"]:
         check(value in strings, value)
     check(not any(c.startswith(("Lio/github/iriscore/", "Ldev/xc/edge/",
                                 "Lorg/luckypray/dexkit/")) for c in classes), "legacy code")
-    check(not any(c.startswith("Lio/github/libxposed/") for c in classes), "compileOnly API")
+    check(not any(c.startswith("Lio/github/libxposed/api/") for c in classes), "compileOnly API")
+    check("Lio/github/libxposed/service/XposedProvider;" in classes, "remote preference service")
+    for name in [*SIDE_FIELDS, "updateTouchRegionInFlexible", "disableSideResize",
+                 *(c[1:-1].replace("/", ".") for c in (CAPTION, REGIONS, TASK_CAPTION))]:
+        check(name in strings, name)
     for name in [*METHODS, *FIELDS, "extra_window_mode", DETECTOR[1:-1].replace("/","."),
                  ZOOM[1:-1].replace("/","."), "com.oplus.wrapper.app.ActivityManager",
                  GAME[1:-1].replace("/","."), GAME_BASE[1:-1].replace("/","."),
@@ -122,4 +134,14 @@ if __name__ == "__main__":
         check(OWNERS.get(name,DETECTOR)+"."+name+":"+ty in fields, name)
     check("extra_window_mode" in strings, "extra_window_mode")
     print(f"SystemUI gesture and zoom references OK ({len(METHODS)+1} methods, {len(FIELDS)} fields)")
+    if len(sys.argv) == 4:
+        METHODS["updateTouchRegionInFlexible"] = REGIONS+".updateTouchRegionInFlexible(IIZF"+CAPTION+"Z)V"
+        FIELDS.update(dict.fromkeys(SIDE_FIELDS, "Landroid/graphics/Rect;"))
+        classes, methods, fields, _ = inspect(sys.argv[3])
+        for cls in (CAPTION, REGIONS, TASK_CAPTION):
+            check(cls in classes, cls)
+        check(METHODS["updateTouchRegionInFlexible"] in methods, "caption region builder")
+        for name in SIDE_FIELDS:
+            check(REGIONS+"."+name+":"+FIELDS[name] in fields, name)
+        print("ColorOS system_server side resize references OK (6 rectangles)")
     print("Static check only. Runtime permissions, gesture dispatch and window creation are untested.")

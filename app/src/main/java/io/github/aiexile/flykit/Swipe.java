@@ -3,8 +3,7 @@ package io.github.aiexile.flykit;
 /** All coordinates are in dp, measured from physical screen edges. */
 final class Swipe {
     static final int MAX = 6, BOTH = 0, LEFT = 1, RIGHT = 2;
-    // ColorOS adaptation. Flyme's actual corner mask lives in its system service.
-    static final float CORNER = 64;
+    static final float DEFAULT_CORNER = 48, MAX_CORNER = 56;
     static final float DRAW_DISTANCE = 50;
     static final float MIN_RADIUS = 200;
     final boolean left;
@@ -19,10 +18,17 @@ final class Swipe {
         return x <= left || x >= w-right || y >= h-bottom;
     }
 
-    static Swipe begin(float x, float y, float width, float height, int side) {
-        if (Math.min(width,height) < 240 || y < height-CORNER || y > height || x < 0 || x > width) return null;
+    // The rounded edge cuts (sqrt(2) - 1) * r off the diagonal. Leave about
+    // 30 dp of reachable starting area, bounded even for bad vendor metrics.
+    static float cornerRadius(float roundDp) {
+        if (!Float.isFinite(roundDp) || roundDp < 0) return DEFAULT_CORNER;
+        return Math.min(MAX_CORNER, Math.max(40, 30 + .41421356f * roundDp));
+    }
+
+    static Swipe begin(float x, float y, float width, float height, int side, float radius) {
+        if (Math.min(width,height) < 240 || y < height-radius || y > height || x < 0 || x > width) return null;
         if ((side == LEFT && x > width / 2) || (side == RIGHT && x < width / 2)) return null;
-        if (Math.hypot(Math.min(x,width-x),height-y) > CORNER) return null;
+        if (Math.hypot(Math.min(x,width-x),height-y) > radius) return null;
         return new Swipe(x, y, width, height);
     }
 
@@ -34,6 +40,8 @@ final class Swipe {
     float inward(float x) { return left ? x-x0 : x0-x; }
     boolean diagonal(float x, float y) {
         float dx = inward(x), up = y0-y;
+        // Claim before a scrolling view crosses touch slop. The wheel still
+        // needs an inward diagonal at DRAW_DISTANCE before it becomes visible.
         return dx >= 3 && up >= 3 && up >= dx*.30f && dx >= up*.30f;
     }
     boolean straight(float x, float y) {
@@ -42,6 +50,9 @@ final class Swipe {
     }
     boolean traveled(float x, float y) {
         return Math.hypot(inward(x),y0-y) > DRAW_DISTANCE;
+    }
+    boolean canShow(float x, float y) {
+        return traveled(x,y) && diagonal(x,y);
     }
     boolean retreated(float x, float y) {
         return Math.hypot(edge(x),height-y) < DRAW_DISTANCE;

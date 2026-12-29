@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.aiexile.flykit"
         minSdk = 37
         targetSdk = 37
-        versionCode = 16
-        versionName = "0.7.3"
+        versionCode = 20
+        versionName = "0.7.7"
     }
     buildTypes.getByName("debug").isDebuggable = false
     // Opt in only for a sideloadable test release. Do not use the debug key for distribution.
@@ -45,5 +45,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
     compileOnly("io.github.libxposed:api:101.0.1")
+    implementation("io.github.libxposed:service:102.0.0")
     testImplementation("junit:junit:4.13.2")
 }

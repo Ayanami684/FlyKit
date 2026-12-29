@@ -18,6 +18,7 @@ import java.util.*;
 final class Zoom {
     static final String TAG = "FlyKit";
     static final String HOST = "com.android.systemui";
+    static final String OPEN_SETTINGS = "menu:settings";
     final Context context;
     private final Object manager;
     private final Method supported, start, currentUser;
@@ -52,6 +53,7 @@ final class Zoom {
     record Entry(String pkg, String title, Bitmap icon) {}
     record Config(int side, List<Entry> apps, Set<String> excluded, boolean portraitOnly, String stored) {}
     volatile Config config;
+    volatile MenuCache menuCache = new MenuCache(this);
     volatile long lastLoad;
 
     void refresh() {
@@ -101,7 +103,10 @@ final class Zoom {
             }
             config = apps.isEmpty() ? null : new Config(side, List.copyOf(apps),Set.copyOf(blocked),portraitOnly,stored);
         } catch (Throwable error) { config=null; Log.w(TAG, "Configuration unavailable", error); }
-        finally { loaded.run(); }
+        finally {
+            if (config == null) menuCache = new MenuCache(this);
+            loaded.run();
+        }
     }
 
     // ColorOS may return a framed, padded drawable even for adaptive icons.
@@ -139,7 +144,7 @@ final class Zoom {
         }
     }
 
-    // Only enumerate the launcher on demand. Icons are loaded for visible rows.
+    // Called once per menu cache generation, off the UI and gesture threads.
     List<Item> menuApps() {
         PackageManager pm = context.getPackageManager();
         Intent query = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -185,13 +190,21 @@ final class Zoom {
         });
     }
 
-    void launch(Config snapshot, String id) {
+    void launch(Config snapshot, String id, GestureTrace trace) {
         SidebarTool tool = SidebarTool.find(id);
         worker.postDelayed(() -> {
             try {
+                trace.mark("dispatch " + (tool != null ? "tool" : OPEN_SETTINGS.equals(id) ? "settings" : "window"));
                 if (snapshot != config || !unlocked()) return;
                 int user = currentUserId();
                 if (user != 0) { note("此版本仅支持主用户"); return; }
+                if (OPEN_SETTINGS.equals(id)) {
+                    ComponentName settings = new ComponentName(BuildConfig.APPLICATION_ID,
+                            BuildConfig.APPLICATION_ID + ".SettingsActivity");
+                    context.startActivity(Intent.makeMainActivity(settings)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+                    return;
+                }
                 if (tool != null) {
                     if (!tool.available(context.getPackageManager())) { note(tool.title + "暂不可用"); return; }
                     tool.run(context);
@@ -207,11 +220,14 @@ final class Zoom {
                 options.putInt("extra_window_mode", 100);
                 if (snapshot != config || !unlocked() || currentUserId() != user) return;
                 int result = (Integer) start.invoke(manager, intent, options, user, HOST);
+                trace.mark("zoom result=" + result);
                 Log.i(TAG, "startZoomWindow result=" + result);
                 if (result < 0) note("启动小窗失败，返回码 " + result);
             } catch (Throwable error) {
+                trace.mark("dispatch error " + error.getClass().getSimpleName());
                 Log.w(TAG, "Shortcut request failed", error);
-                note(tool == null ? "小窗接口调用失败，请检查系统版本" : tool.title + "启动失败，请检查系统版本");
+                if (OPEN_SETTINGS.equals(id)) note("无法打开 FlyKit");
+                else note(tool == null ? "小窗接口调用失败，请检查系统版本" : tool.title + "启动失败，请检查系统版本");
             }
         }, tool == null ? 0 : 120); // Let SurfaceFlinger remove the chooser before screen capture.
     }

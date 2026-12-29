@@ -1,9 +1,10 @@
 package io.github.aiexile.flykit;
 
+import android.app.KeyguardManager;
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.graphics.Point;
-import android.graphics.Region;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.*;
@@ -14,7 +15,7 @@ import java.util.*;
 import io.github.libxposed.api.*;
 import io.github.libxposed.api.XposedInterface.Invoker;
 
-/** Restricted to the ColorOS primary SystemUI process. */
+/** The navigation hooks run only in primary SystemUI. Window resizing lives in system_server. */
 public final class EdgeModule extends XposedModule {
     private static final String DETECTOR =
             "com.oplus.systemui.navigationbar.gesture.sidegesture.SideGestureDetector";
@@ -22,18 +23,27 @@ public final class EdgeModule extends XposedModule {
     private volatile boolean disabled;
     private Field context, displaySize;
     private Method shouldRespond, displayId;
-    private Field backEnabled, quickstepDisabled, excluded, pip, monitorCompat, inputMonitor;
+    private Field backEnabled, quickstepDisabled, pip, monitorCompat, inputMonitor;
     private Method claimPointers;
     private Field gestureConfig;
     private Method leftWidth, rightWidth, bottomHeight;
     private Invoker<?, Method> original;
     private ClassLoader loader;
     private Controller controller;
-    private record Claim(int device, long time) {}
+    private record Claim(int device, long time, GestureTrace trace) {}
     private volatile Claim cornerClaim;
 
     @Override public void onModuleLoaded(ModuleLoadedParam p) {
         host = !p.isSystemServer() && Zoom.HOST.equals(p.getProcessName());
+    }
+
+    @Override public void onSystemServerStarting(SystemServerStartingParam p) {
+        if (Build.VERSION.SDK_INT != 37) return;
+        try {
+            SideResize.install(this, p.getClassLoader());
+        } catch (Throwable t) {
+            log(Log.WARN, Zoom.TAG, "Side resize control unavailable", t);
+        }
     }
 
     @Override public void onPackageReady(PackageReadyParam p) {
@@ -49,7 +59,6 @@ public final class EdgeModule extends XposedModule {
             try {
                 backEnabled = field(type, "mIsBackGestureAllowed");
                 quickstepDisabled = field(type, "mDisabledForQuickstep");
-                excluded = field(type, "mExcludeRegion");
                 pip = field(type, "mPipExcludedBounds");
                 Class<?> handler = Class.forName(
                         "com.android.systemui.navigationbar.gestural.DisplayBackGestureHandlerImpl",false,loader);
@@ -72,10 +81,36 @@ public final class EdgeModule extends XposedModule {
             installed = true;
             prepareOnNavigationReady(type);
             handleHomeCancellation();
+            traceRecents();
             log(Log.INFO, Zoom.TAG, "SideGestureDetector hook installed corners="+(claimPointers!=null));
         } catch (Throwable t) {
             log(Log.WARN, Zoom.TAG, "Unsupported SystemUI. No gesture hook.", t);
         }
+    }
+
+    // Observe Shell directly: the main log buffer can roll over before a report.
+    // Never alter arguments, animation state, exceptions or results.
+    private void traceRecents() {
+        String handler = "com.android.wm.shell.recents.RecentsTransitionHandler";
+        try {
+            for (String name : new String[]{handler, handler + "$RecentsController"}) {
+                for (Method method : Class.forName(name, false, loader).getDeclaredMethods()) {
+                    String event = method.getName();
+                    int count = method.getParameterCount();
+                    boolean watch = name.equals(handler) ? event.equals("startRecentsTransition")
+                            : (event.equals("start") && count==4) || (event.equals("cancel") && count==3)
+                            || (event.equals("finishInner") && count==6);
+                    if (!watch) continue;
+                    hook(method).intercept(chain -> {
+                        if (event.equals("finishInner")) {
+                            GestureTrace.recents("finish toHome=" + Boolean.TRUE.equals(chain.getArg(0)));
+                        } else GestureTrace.recents(event);
+                        return chain.proceed();
+                    });
+                    GestureTrace.recentsHooks++;
+                }
+            }
+        } catch (Throwable error) { log(Log.WARN, Zoom.TAG, "Partial recents diagnostics", error); }
     }
 
     // Launcher returns its canceled DOWN/CANCEL pair to SystemUI. Replaying this
@@ -93,6 +128,7 @@ public final class EdgeModule extends XposedModule {
                         && cancel.getActionMasked()==MotionEvent.ACTION_CANCEL
                         && down.getDeviceId()==c.device() && cancel.getDeviceId()==c.device()
                         && down.getEventTime()==c.time() && (Integer)displayId.invoke(down)==Display.DEFAULT_DISPLAY) {
+                    c.trace().mark("home canceled replay suppressed");
                     Log.d(Zoom.TAG,"Skipped canceled Home copy");
                     return null;
                 }
@@ -141,13 +177,19 @@ public final class EdgeModule extends XposedModule {
     private Object interceptMotion(XposedInterface.Chain chain) throws Throwable {
         if (disabled || !(chain.getArg(0) instanceof MotionEvent e)) return chain.proceed();
         Object target = chain.getThisObject();
-        if (controller != null && controller.replay(target, e)) return null;
+        // ColorOS may turn its replayed DOWN into CANCEL inside proceed(). Until
+        // we claim the real stream, let the system handle its copy on its own.
+        if (controller != null && controller.replay(target, e)) {
+            return controller.claimed ? null : chain.proceed();
+        }
         // After sending CANCEL to the detector, keep the remainder of this one stream local.
         if (controller != null && controller.owns(target, e)) {
             try { controller.consume(e); } catch (Throwable t) { fail(t); }
             return null;
         }
-        // Unclaimed events pass through once, before reading ColorOS's own gesture decision.
+        // OplusInputInjector can subtract 1 ms from the original MotionEvent in
+        // place when forwarding an excluded edge DOWN. MOVE keeps the original time.
+        long streamTime = e.getDownTime();
         Object result = chain.proceed();
         try {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN && Looper.myLooper() != null
@@ -155,7 +197,7 @@ public final class EdgeModule extends XposedModule {
                 prepare(target);
             }
             if (controller != null && controller.handler.getLooper() == Looper.myLooper()) {
-                controller.observe(target, e, (Map<?, ?>) chain.getArg(1));
+                controller.observe(target, e, (Map<?, ?>) chain.getArg(1), streamTime);
             }
         } catch (Throwable t) { fail(t); }
         return result;
@@ -163,6 +205,8 @@ public final class EdgeModule extends XposedModule {
 
     private void fail(Throwable t) {
         disabled = true;
+        if (controller != null && controller.trace != null)
+            controller.trace.mark("error " + t.getClass().getSimpleName());
         if (controller != null) controller.suspend();
         Log.w(Zoom.TAG, "Gesture extension disabled until SystemUI restarts", t);
     }
@@ -173,26 +217,31 @@ public final class EdgeModule extends XposedModule {
         final Context app;
         private Object primary, detector;
         private CornerInput corners;
+        private CornerRadii radii;
         private boolean interior, unavailable;
         private Zoom.Config snapshot;
         private Swipe swipe;
+        private GestureTrace trace;
         private StripView panel;
         private MoreMenu menu;
         private Context window;
         private float density, downX, downY;
+        private final int touchSlop;
         private int pointerId, deviceId;
         private long downTime, replayTime = -1;
         private final GesturePolicy policy;
         private boolean claimed, waiting;
-        private final Runnable timeout = this::clear;
+        private final Runnable timeout = () -> clear("timeout");
         private final Runnable retryCorners = this::syncCorners;
 
         Controller(Context c) throws ReflectiveOperationException {
             app = c.getApplicationContext();
+            touchSlop = ViewConfiguration.get(app).getScaledTouchSlop();
+            radii = CornerRadii.read(app);
             policy = new GesturePolicy(app,loader);
             zoom = new Zoom(app, loader, () -> handler.post(this::syncCorners));
             app.getContentResolver().registerContentObserver(ConfigProvider.URI, false, new ContentObserver(handler) {
-                @Override public void onChange(boolean self) { suspend(); zoom.config = null; zoom.refresh(); }
+                @Override public void onChange(boolean self) { suspend("config changed"); zoom.config = null; zoom.refresh(); }
             });
             registerDiagnostics();
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -205,7 +254,7 @@ public final class EdgeModule extends XposedModule {
             app.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) {
                     if (Intent.ACTION_CLOSE_SYSTEM_DIALOGS.equals(i.getAction())) {
-                        if (waiting || menu != null) clear();
+                        if (waiting || menu != null) clear("close system dialogs");
                         return;
                     }
                     if (Intent.ACTION_USER_PRESENT.equals(i.getAction()) || Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
@@ -219,16 +268,49 @@ public final class EdgeModule extends XposedModule {
                     suspend();
                     if (!Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
                         window = null;
+                        radii = CornerRadii.read(app);
+                        zoom.menuCache = new MenuCache(zoom);
                         zoom.refresh();
                     }
                 }
             }, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
+            IntentFilter packages = new IntentFilter();
+            packages.addAction(Intent.ACTION_PACKAGE_ADDED);
+            packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
+            packages.addAction(Intent.ACTION_PACKAGE_CHANGED);
+            packages.addDataScheme("package");
+            app.registerReceiver(new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent i) {
+                    if (disabled || zoom.config == null) return;
+                    zoom.menuCache = new MenuCache(zoom);
+                    handler.removeCallbacks(retryCorners);
+                    handler.postDelayed(retryCorners, 1000);
+                }
+            }, packages, null, handler, Context.RECEIVER_NOT_EXPORTED);
+            watchKeyguard();
             if (app.getSystemService(UserManager.class).isUserUnlocked()) {
                 zoom.refresh();
                 // During SystemUI startup a provider may not be ready on the first attempt.
                 handler.postDelayed(() -> {
                     if (!disabled && zoom.config==null && zoom.unlocked()) zoom.refresh();
                 },2500);
+            }
+        }
+
+        // A SystemUI restart can keep Keyguard up past the USER_PRESENT retry.
+        // Use the host's existing permission and the same looper as the input receiver.
+        @android.annotation.SuppressLint("MissingPermission") // Checked on SystemUI, not the settings APK.
+        private void watchKeyguard() {
+            try {
+                if (app.checkSelfPermission(android.Manifest.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE)
+                        != PackageManager.PERMISSION_GRANTED) return;
+                app.getSystemService(KeyguardManager.class).addKeyguardLockedStateListener(handler::post, locked -> {
+                    if (disabled) return;
+                    if (locked) suspend();
+                    else syncCorners();
+                });
+            } catch (RuntimeException e) {
+                Log.w(Zoom.TAG,"Using screen broadcasts for corner input",e);
             }
         }
 
@@ -250,26 +332,35 @@ public final class EdgeModule extends XposedModule {
                             if (config != null) for (Zoom.Entry app : config.apps())
                                 if (!BuildConfig.APPLICATION_ID.equals(app.pkg())) slots++;
                             reply.putInt("slots", slots);
-                            resolver.call(ConfigProvider.PROBE, ConfigProvider.REPORT, uri.getLastPathSegment(), reply);
+                            String token = uri.getLastPathSegment();
+                            if (token != null && token.startsWith("trace-")) {
+                                reply.putString("trace", GestureTrace.snapshot());
+                            }
+                            resolver.call(ConfigProvider.PROBE, ConfigProvider.REPORT, token, reply);
                         } catch (RuntimeException e) { Log.w(Zoom.TAG, "Scope probe unavailable", e); }
                     }
                 });
             } catch (RuntimeException e) { Log.w(Zoom.TAG, "Scope observer unavailable", e); }
         }
 
-        void suspend() {
+        void suspend() { suspend("suspend"); }
+
+        void suspend(String reason) {
             handler.removeCallbacks(retryCorners);
-            clear();
+            clear(reason);
             if (corners!=null) corners.close();
             corners=null;
         }
 
         void syncCorners() {
-            if (disabled || primary==null || bottomHeight==null || unavailable) return;
+            if (disabled || primary==null || backEnabled==null) return;
             try {
                 if (zoom.config==null || !backEnabled.getBoolean(primary) || !zoom.unlocked() || zoom.currentUserId()!=0) {
                     if (corners!=null) suspend();
-                } else if (corners==null) {
+                    return;
+                }
+                zoom.menuCache.warm();
+                if (corners==null && bottomHeight!=null && !unavailable) {
                     corners=new CornerInput(monitorCompat.getType(),this::onInterior);
                     Log.i(Zoom.TAG,"Inner corners ready");
                 }
@@ -278,7 +369,7 @@ public final class EdgeModule extends XposedModule {
 
         private void noInterior(Throwable t) {
             unavailable=true;
-            if (interior) clear();
+            if (interior) clear("interior receiver unavailable");
             handler.post(() -> {
                 if (corners!=null) corners.close();
                 corners=null;
@@ -297,28 +388,29 @@ public final class EdgeModule extends XposedModule {
                     Point size=(Point)displaySize.get(primary);
                     float d=app.getResources().getDisplayMetrics().density;
                     float x=e.getX(),y=e.getY();
-                    if (size==null || size.y-y>Swipe.CORNER*d
-                            || Math.hypot(Math.min(x,size.x-x),size.y-y)>Swipe.CORNER*d) return;
+                    if (size==null || size.y-y>Swipe.MAX_CORNER*d
+                            || Math.hypot(Math.min(x,size.x-x),size.y-y)>radii.forSide(x<size.x/2f)*d) return;
                     Object zones=gestureConfig.get(primary);
                     if (Swipe.insideNavigation(x,y,size.x,size.y,(Integer)leftWidth.invoke(zones),
                             (Integer)rightWidth.invoke(zones),(Integer)bottomHeight.invoke(zones))) return;
                     if (Swipe.isReplayDown(downTime,e.getDownTime(),e.getEventTime())) return;
-                    observe(primary,e,null);
+                    observe(primary,e,null,e.getDownTime());
                 } else if (interior && e.getDeviceId()==deviceId && e.getDownTime()==downTime) {
                     if (claimed) consume(e);
-                    else observe(primary,e,null);
+                    else observe(primary,e,null,e.getDownTime());
                 }
             } catch (Throwable t) { noInterior(t); }
         }
 
-        // ColorOS replays a canceled Home gesture with the original event time, but
-        // subtracts 1 ms from downTime. Its CANCEL belongs to the copy only.
+        // Excluded Back touches can be replayed before the first MOVE. A canceled
+        // Home gesture can be replayed after we claim. Both copies use downTime - 1.
         boolean replay(Object target, MotionEvent e) {
             if (target != detector || e.getDeviceId()!=deviceId || handler.getLooper()!=Looper.myLooper()
-                    || !claimed || interior || swipe==null) return false;
+                    || interior || swipe==null) return false;
             if (e.getActionMasked()==MotionEvent.ACTION_DOWN
                     && Swipe.isReplayDown(downTime,e.getDownTime(),e.getEventTime())) {
                 replayTime=e.getDownTime();
+                if (trace != null) trace.mark("replay down claimed=" + claimed);
                 Log.d(Zoom.TAG,"Corner replay");
             }
             return e.getDownTime()==replayTime;
@@ -336,18 +428,19 @@ public final class EdgeModule extends XposedModule {
                     || (Integer)displayId.invoke(e)!=Display.DEFAULT_DISPLAY) return;
             float y=e.getY()/density;
             if (y>=swipe.height-40 || !panel.hasWindowFocus()) {
+                trace.mark("navigation dismiss bottom=" + (y>=swipe.height-40));
                 Log.d(Zoom.TAG,"Navigation dismissed chooser");
                 finishSelection(-1);
             }
         }
 
-        void observe(Object target, MotionEvent e, Map<?, ?> map) throws ReflectiveOperationException {
+        void observe(Object target, MotionEvent e, Map<?, ?> map, long streamTime) throws ReflectiveOperationException {
             if (menu!=null) return;
             int action = e.getActionMasked();
             if (waiting) { if (target==primary) observeNavigation(e); return; }
-            if (map!=null && interior && e.getDownTime()==downTime) return;
+            if (map!=null && interior && streamTime==downTime) return;
             if (action == MotionEvent.ACTION_DOWN) {
-                clear();
+                clear("new down");
                 if (!e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                         || e.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
                         || (Integer) displayId.invoke(e) != Display.DEFAULT_DISPLAY
@@ -359,46 +452,65 @@ public final class EdgeModule extends XposedModule {
                 if (size == null) return;
                 density = app.getResources().getDisplayMetrics().density;
                 detector = target;
-                downTime = e.getDownTime();
+                downTime = streamTime;
                 pointerId = e.getPointerId(0);
                 deviceId = e.getDeviceId();
                 downX = e.getX()/density;
                 downY = e.getY()/density;
                 swipe = Swipe.begin(downX, downY, size.x/density, size.y/density,
-                        snapshot == null ? Swipe.BOTH : snapshot.side());
+                        snapshot == null ? Swipe.BOTH : snapshot.side(), radii.forSide(e.getX()<size.x/2f));
                 if (swipe == null) { clear(); return; }
                 interior=map==null;
                 if (!zoom.unlocked() || !Boolean.TRUE.equals(shouldRespond.invoke(target))
                         || claimPointers==null || !backEnabled.getBoolean(target) || quickstepDisabled.getBoolean(target)
                         || (!interior && !monitorCompat.getDeclaringClass().isInstance(map.get(0)))) { clear(); return; }
-                Region region=(Region)excluded.get(target);
+                // mExcludeRegion is for system Back. Apps can put their entire bottom
+                // bar there. Keep the corner candidate until MOVE confirms a diagonal.
                 Rect pipRect=(Rect)pip.get(target);
                 int x=(int)e.getX(), y=(int)e.getY();
-                if ((region!=null && region.contains(x,y)) || (pipRect!=null && pipRect.contains(x,y))
+                if ((pipRect!=null && pipRect.contains(x,y))
                         || (snapshot!=null && policy.blocked(snapshot,swipe))) { clear(); return; }
+                trace = new GestureTrace(downTime);
+                boolean unbatched=interior && corners.immediate(true);
+                trace.mark("begin " + (interior ? "inner" : "navigation") + (swipe.left ? " left" : " right")
+                        + " size=" + size.x + "x" + size.y + " density=" + density + " slopPx=" + touchSlop
+                        + " radiusDp=" + radii.forSide(swipe.left) + " config=" + (snapshot != null)
+                        + " delivery=" + (interior ? (unbatched ? "immediate" : "batched") : "system")
+                        + " downOffset=" + (e.getDownTime()-downTime));
+                trace.motion(e);
                 Log.d(Zoom.TAG,interior ? "Inner corner down" : "Corner down");
                 return;
             }
             if (swipe == null) return;
-            if (target != detector || deviceId != e.getDeviceId() || pointerId != e.getPointerId(0) || action != MotionEvent.ACTION_MOVE
-                    || e.getPointerCount() != 1) { clear(); return; }
+            if (streamTime != downTime || target != detector || deviceId != e.getDeviceId()
+                    || pointerId != e.getPointerId(0)) { clear("stream changed"); return; }
+            trace.motion(e);
+            if (action != MotionEvent.ACTION_MOVE || e.getPointerCount() != 1) {
+                clear("ended before claim"); return;
+            }
             if (snapshot == null) {
                 snapshot = zoom.config;
                 if (snapshot == null) return;
-                swipe = Swipe.begin(downX, downY, swipe.width, swipe.height, snapshot.side());
-                if (swipe == null || policy.blocked(snapshot,swipe)) { clear(); return; }
+                swipe = Swipe.begin(downX, downY, swipe.width, swipe.height, snapshot.side(), radii.forSide(swipe.left));
+                if (swipe == null || policy.blocked(snapshot,swipe)) { clear("policy"); return; }
             }
             float x=e.getX()/density, y=e.getY()/density;
-            if (swipe.straight(x,y)) { clear(); return; }
+            if (swipe.straight(x,y)) { clear("straight"); return; }
             if (!swipe.diagonal(x,y) || snapshot != zoom.config) return;
             // Only the channel that received DOWN may claim this pointer.
             Object compat=interior ? corners.monitorCompat() : monitorCompat.get(map.get(Display.DEFAULT_DISPLAY));
             Object monitor=inputMonitor.get(compat);
-            if (monitor==null || !zoom.unlocked() || zoom.currentUserId()!=0) { clear(); return; }
-            if (!interior) cornerClaim=new Claim(deviceId,downTime);
+            if (monitor==null || !zoom.unlocked() || zoom.currentUserId()!=0) { clear("monitor or user unavailable"); return; }
+            if (!interior) cornerClaim=new Claim(deviceId,downTime,trace);
+            trace.mark("pilfer begin");
             claimPointers.invoke(monitor);
             claimed = true;
-            if (!interior) cancelBack(e,map);
+            trace.mark("pilfer returned");
+            if (interior) corners.immediate(false);
+            else {
+                cancelBack(e,map);
+                trace.mark("back cancel sent");
+            }
             Log.d(Zoom.TAG,"Corner claimed");
             handler.postDelayed(timeout,8000);
             if (swipe.traveled(x,y)) showPanel(e);
@@ -418,33 +530,38 @@ public final class EdgeModule extends XposedModule {
         }
 
         private void showPanel(MotionEvent e) {
+            trace.mark("wheel requested cold=" + (window == null));
             if (window == null) {
                 Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
                 window = panelContext(display);
             }
-            panel = new StripView(window,snapshot,swipe,e.getX()/density,e.getY()/density,density);
+            panel = new StripView(window,snapshot,swipe,e.getX()/density,e.getY()/density,density,trace);
             panel.show();
+            trace.mark("wheel added");
             handler.removeCallbacks(timeout);
             handler.postDelayed(timeout,8000);
             Log.i(Zoom.TAG,"Chooser shown");
         }
 
         void consume(MotionEvent e) {
+            trace.motion(e);
             int action = e.getActionMasked();
             if ((action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP)
                     || e.getPointerCount() != 1 || pointerId != e.getPointerId(0) || (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
                 Log.d(Zoom.TAG,"Interrupted action="+action+" delta="+(e.getDownTime()-downTime));
-                clear(); return;
+                clear("interrupted"); return;
             }
             float x=e.getX()/density, y=e.getY()/density;
             if (panel==null) {
-                if (swipe.traveled(x,y) && swipe.inward(x)>0) showPanel(e);
-                else { if (action==MotionEvent.ACTION_UP) clear(); return; }
+                // A small diagonal at the start can still turn into a Home swipe.
+                if (swipe.canShow(x,y)) showPanel(e);
+                else { if (action==MotionEvent.ACTION_UP) clear("released before reveal"); return; }
             }
             panel.update(x,y);
             if (action == MotionEvent.ACTION_UP) {
                 if (panel.selected>=0 || swipe.retreated(x,y)) { finishSelection(panel.selected); return; }
                 waiting=true;
+                trace.mark("wait for tap");
                 handler.removeCallbacks(timeout);
                 handler.postDelayed(timeout,5000);
                 panel.waitForTap(this::finishSelection);
@@ -459,10 +576,12 @@ public final class EdgeModule extends XposedModule {
                 Swipe origin=swipe;
                 boolean launch=index>=0 && config==zoom.config && !policy.blocked(config,swipe);
                 String id=launch ? config.apps().get(index).pkg() : null;
+                GestureTrace session=trace;
+                session.mark("selection index=" + index + " launch=" + launch + " waiting=" + waiting);
                 if (BuildConfig.APPLICATION_ID.equals(id) || SidebarTool.find(id)!=null) panel.close();
                 else panel.dismiss();
                 panel=null;
-                clear();
+                clear("selection");
                 Log.i(Zoom.TAG,"Selected slot="+index);
                 if (BuildConfig.APPLICATION_ID.equals(id)) {
                     if (!zoom.unlocked() || zoom.currentUserId()!=0) return;
@@ -470,18 +589,25 @@ public final class EdgeModule extends XposedModule {
                         menu=new MoreMenu(window,zoom,config,choice -> {
                             clear();
                             if (choice!=null && config==zoom.config && !policy.blocked(config,origin))
-                                zoom.launch(config,choice);
+                                zoom.launch(config,choice,session);
                         });
                         menu.show();
                     } catch (Throwable e) {
                         clear();
                         Log.w(Zoom.TAG,"Unable to show menu",e);
                     }
-                } else if (launch) zoom.launch(config,id);
+                } else if (launch) zoom.launch(config,id,session);
             } catch (Throwable error) { fail(error); }
         }
 
-        void clear() {
+        void clear() { clear("suspend"); }
+
+        void clear(String reason) {
+            if (interior && corners!=null) corners.immediate(false);
+            if (trace != null) {
+                trace.mark("end " + reason + " claimed=" + claimed + " wheel=" + (panel != null));
+                trace=null;
+            }
             handler.removeCallbacks(timeout);
             if (menu!=null) {
                 MoreMenu old=menu;

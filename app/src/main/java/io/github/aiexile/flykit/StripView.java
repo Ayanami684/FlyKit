@@ -17,6 +17,9 @@ final class StripView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final List<Zoom.Entry> apps;
     private final Swipe.Arc arc;
+    private final GestureTrace trace;
+    private long lastDraw;
+    private int frames;
     private final float density, slop;
     private final RectF bounds;
     private final Path clip = new Path();
@@ -41,8 +44,9 @@ final class StripView extends View {
         curve(.19f,-.06f,.32f,1),curve(.19f,0,.32f,1),curve(.19f,.06f,.32f,1)
     };
 
-    StripView(Context window, Zoom.Config config, Swipe swipe, float x, float y, float density) {
+    StripView(Context window, Zoom.Config config, Swipe swipe, float x, float y, float density, GestureTrace trace) {
         super(window);
+        this.trace = trace;
         this.density = density;
         slop = ViewConfiguration.get(window).getScaledTouchSlop()/density;
         wm = window.getSystemService(WindowManager.class);
@@ -80,6 +84,7 @@ final class StripView extends View {
         releaseTap();
         if (!closed && getParent()!=null) {
             closed=true;
+            trace.mark("wheel remove frames=" + frames);
             try { wm.removeViewImmediate(this); }
             catch (RuntimeException error) { android.util.Log.w(Zoom.TAG,"Panel close",error); }
         }
@@ -98,7 +103,10 @@ final class StripView extends View {
     }
 
     private void cancelTap() {
-        if (tapListener!=null) tapListener.accept(-1);
+        if (tapListener!=null) {
+            trace.mark("cancel tap");
+            tapListener.accept(-1);
+        }
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -111,6 +119,7 @@ final class StripView extends View {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        trace.mark("wheel focus=" + focused);
         if (!focused && tapListener!=null) cancelTap();
     }
 
@@ -123,6 +132,7 @@ final class StripView extends View {
         if (tapListener==null || closed) return false;
         int what=event.getActionMasked();
         int index=arc.tap(event.getX()/density,event.getY()/density);
+        if (what!=MotionEvent.ACTION_MOVE) trace.mark("tap action=" + what + " index=" + index);
         if (what==MotionEvent.ACTION_DOWN) tapStart=index;
         if (what==MotionEvent.ACTION_CANCEL || event.getPointerCount()!=1 || tapStart<0) {
             tapListener.accept(-1);
@@ -133,6 +143,7 @@ final class StripView extends View {
     }
 
     void dismiss() {
+        trace.mark("wheel dismiss");
         if (tapListener!=null) {
             releaseTap();
             WindowManager.LayoutParams lp=(WindowManager.LayoutParams)getLayoutParams();
@@ -163,6 +174,14 @@ final class StripView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         long now=SystemClock.uptimeMillis();
+        if (++frames == 1) {
+            trace.mark("wheel draw first hw=" + canvas.isHardwareAccelerated());
+            if (canvas.isHardwareAccelerated())
+                getViewTreeObserver().registerFrameCommitCallback(() -> trace.mark("wheel first frame committed"));
+        } else if (frames<=4 || (now-lastDraw>24 && (now-start<400 || end>0 && lastDraw>=end))) {
+            trace.mark("wheel draw frame=" + frames + " gapMs=" + (now-lastDraw));
+        }
+        lastDraw=now;
         boolean exit=end>0 && now>=end;
         float elapsed=now-(exit?end:start);
         boolean first=elapsed<(exit?100:130);

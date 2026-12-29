@@ -13,6 +13,8 @@ import java.util.function.Consumer;
 final class CornerInput {
     private Object compat, receiver;
     private final Method closeMonitor, closeReceiver;
+    private Method batching;
+    private boolean immediate;
 
     CornerInput(Class<?> type, Consumer<MotionEvent> sink) throws ReflectiveOperationException {
         ClassLoader loader=type.getClassLoader();
@@ -21,6 +23,8 @@ final class CornerInput {
         Method attach=type.getMethod("getInputReceiver",Looper.class,Choreographer.class,listener);
         closeMonitor=type.getMethod("dispose");
         closeReceiver=attach.getReturnType().getMethod("dispose");
+        try { batching=attach.getReturnType().getMethod("setBatchingEnabled",boolean.class); }
+        catch (NoSuchMethodException ignored) { /* Keep the firmware default. */ }
         Object callback=Proxy.newProxyInstance(loader,new Class<?>[]{listener},(obj,method,args) -> {
             switch (method.getName()) {
                 case "toString": return "FlyKit corners";
@@ -41,6 +45,20 @@ final class CornerInput {
     }
 
     Object monitorCompat() { return compat; }
+
+    // Match ColorOS Back's unbatched recognition phase, only on our own channel.
+    boolean immediate(boolean value) {
+        if (batching!=null && receiver!=null && immediate!=value) {
+            try {
+                batching.invoke(receiver,!value);
+                immediate=value;
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                batching=null;
+                Log.w(Zoom.TAG,"Corner motion batching unavailable",error);
+            }
+        }
+        return immediate;
+    }
 
     void close() {
         try { if (receiver!=null) closeReceiver.invoke(receiver); }

@@ -48,9 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -75,12 +75,11 @@ private val TileSize = 46.dp
 
 @Composable
 internal fun MoreMenuContent(zoom: Zoom, snapshot: Zoom.Config, finish: (String?) -> Unit) {
-    val pixels = with(LocalDensity.current) { TileSize.roundToPx().coerceAtMost(192) }
-    val catalog = remember { MenuCatalog(zoom, snapshot, pixels) }
+    val catalog = remember { MenuCatalog(zoom.menuCache, snapshot) }
     val focus = LocalFocusManager.current
     val enter = remember { Animatable(0f) }
     LaunchedEffect(catalog) { catalog.load() }
-    LaunchedEffect(enter) { enter.animateTo(1f, tween(175)) }
+    LaunchedEffect(enter) { enter.animateTo(1f, tween(125)) }
 
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
@@ -139,7 +138,7 @@ internal fun MoreMenuContent(zoom: Zoom, snapshot: Zoom.Config, finish: (String?
             val compact = maxHeight < 275.dp && searching
             Column(Modifier.fillMaxSize().padding(vertical = if (compact) 4.dp else 10.dp)) {
                 if (!compact) {
-                    MenuHeader(draft?.size, ::cancel, ::edit)
+                    MenuHeader(draft?.size, ::cancel, ::edit) { finish(Zoom.OPEN_SETTINGS) }
                     draft?.let { SelectedShortcuts(it, catalog, ::choose) }
                 }
                 AppSearchField(query, searching, "搜索工具或应用", { query = it }, ::search, background)
@@ -150,18 +149,32 @@ internal fun MoreMenuContent(zoom: Zoom, snapshot: Zoom.Config, finish: (String?
 }
 
 @Composable
-private fun MenuHeader(count: Int?, cancel: () -> Unit, edit: () -> Unit) {
+private fun MenuHeader(count: Int?, cancel: () -> Unit, edit: () -> Unit, openSettings: () -> Unit) {
     val colors = CouiTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         MenuAction(if (count == null) "关闭" else "取消", colors.onSurface, onClick = cancel)
-        Text(
-            text = if (count == null) "全部" else "轮盘 $count/${Swipe.MAX}",
-            modifier = Modifier.semantics { heading() }, kind = CouiTextKind.ItemTitle,
-            color = colors.onSurface, maxLines = 1,
-        )
+        if (count == null) {
+            Row(
+                Modifier.height(44.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "打开 FlyKit", onClick = openSettings)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(text = "FlyKit", kind = CouiTextKind.ItemTitle, color = colors.onSurface, maxLines = 1)
+                Image(CouiIcons.Outlined.Next, null, Modifier.size(16.dp),
+                    colorFilter = ColorFilter.tint(colors.onSurfaceVariant))
+            }
+        } else {
+            Text(
+                text = "轮盘 $count/${Swipe.MAX}",
+                modifier = Modifier.semantics { heading() }, kind = CouiTextKind.ItemTitle,
+                color = colors.onSurface, maxLines = 1,
+            )
+        }
         MenuAction(if (count == null) "编辑" else "完成", colors.accentOnSurface, count != 0, edit)
     }
 }
@@ -302,10 +315,10 @@ private fun MenuTile(
 
 @Composable
 private fun MenuIcon(item: Zoom.Item, catalog: MenuCatalog, size: Dp) {
-    val bitmap by produceState(catalog.cached(item), item) {
-        if (value == null) value = catalog.icon(item)
-    }
-    val image = bitmap
+    val cached = remember(catalog, item) { catalog.cached(item) }
+    val image = cached ?: produceState<ImageBitmap?>(null, catalog, item) {
+        value = catalog.icon(item)
+    }.value
     if (image != null) {
         Image(image, null, Modifier.shortcutIcon(size))
     } else {

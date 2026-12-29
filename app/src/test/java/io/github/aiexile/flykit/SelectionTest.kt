@@ -45,9 +45,11 @@ class SelectionTest {
         for ((w, h) in listOf(347f to 754f, 754f to 347f, 480f to 940f)) {
             for (count in 1..Swipe.MAX) {
                 for (left in listOf(false, true)) {
-                    val live = Swipe.Arc(Swipe.begin(if (left) 1f else w - 1f, h - 1, w, h, Swipe.BOTH), count + 1)
-                    val preview = ShortcutLayout(w, h, left, count, 315f, 200f)
+                    val trigger = Swipe.cornerRadius(if (left) 16f else 52f)
+                    val live = Swipe.Arc(Swipe.begin(if (left) 1f else w - 1f, h - 1, w, h, Swipe.BOTH, trigger), count + 1)
+                    val preview = ShortcutLayout(w, h, left, count, 315f, 200f, trigger)
                     val scale = preview.radius / live.iconRadius
+                    assertEquals(trigger, preview.corner / scale, .001f)
                     for (i in 0..count) {
                         val inset = if (left) preview.x(i) else 315f - preview.x(i)
                         assertEquals(if (left) live.x(i) else w - live.x(i), inset / scale, .001f)

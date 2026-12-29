@@ -18,8 +18,8 @@ internal object ScopeDiagnostics {
         pending[token]?.complete(reply)
     }
 
-    suspend fun check(resolver: ContentResolver): Bundle? = withContext(Dispatchers.IO) {
-        val token = UUID.randomUUID().toString()
+    suspend fun check(resolver: ContentResolver, trace: Boolean = false): Bundle? = withContext(Dispatchers.IO) {
+        val token = (if (trace) "trace-" else "") + UUID.randomUUID().toString()
         val response = CompletableDeferred<Bundle>()
         pending[token] = response
         try {
