@@ -1,0 +1,111 @@
+name: FlyKit APK
+
+on:
+  push:
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare package and release notes
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then exit 0; fi
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          git rev-parse "$GITHUB_REF" > "$RUNNER_TEMP/package/tag-id"
+          # Git returns the commit message for lightweight tags.
+          git for-each-ref --format='%(contents)' "$GITHUB_REF" |
+            sed -E '/^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----\r?$/,$d' > "$RUNNER_TEMP/package/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/package/notes.md"; then
+            git log -1 --format=%B > "$RUNNER_TEMP/package/notes.md"
+          fi
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Build unsigned APK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.2' 'build-tools;37.0.0'
+          ./gradlew --no-daemon :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/package/"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apk
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: build
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-apk
+          path: package
+
+      - name: Install APK signing tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;37.0.0'
+          echo "$ANDROID_HOME/build-tools/37.0.0" >> "$GITHUB_PATH"
+
+      - name: Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FLYKIT_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FLYKIT_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          keystore="$(mktemp)"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          apksigner sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias flykit \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out FlyKit.apk package/app-release-unsigned.apk
+
+      - name: Verify APK and FlyKit certificate
+        run: |
+          apksigner verify --verbose --print-certs FlyKit.apk | tee "$RUNNER_TEMP/verification.txt"
+          grep -Fq 'certificate SHA-256 digest: 6a55b20ed1314dcb961795fbd2d351fc0b861e96233ca60d5df15d128b28aac0' "$RUNNER_TEMP/verification.txt"
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag_path="$(jq -rn --arg tag "$GITHUB_REF_NAME" '$tag | @uri')"
+          remote_id="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag_path" --jq .object.sha)"
+          if [[ "$remote_id" != "$(cat package/tag-id)" ]]; then
+            echo '::error::Tag changed during the build. Refusing to publish.'
+            exit 1
+          fi
+          asset="FlyKit-${GITHUB_REF_NAME//[^a-zA-Z0-9._-]/-}.apk"
+          mv FlyKit.apk "$asset"
+          gh release create --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "FlyKit $GITHUB_REF_NAME" --notes-file package/notes.md \
+            -- "$GITHUB_REF_NAME" "$asset"
