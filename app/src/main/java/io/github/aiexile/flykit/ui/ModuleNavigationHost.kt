@@ -36,7 +36,7 @@ import java.io.Serializable
 private data object ModuleHome : NavKey, Serializable
 
 // Both shortcut entry points show the same editor, but must return to their own row.
-internal enum class DetailPage : NavKey { Shortcuts, Enable, Preview }
+internal enum class DetailPage : NavKey { Shortcuts, Enable, Preview, Updates }
 
 @Composable
 internal fun Modifier.detailSource(page: DetailPage, first: Boolean, last: Boolean): Modifier {

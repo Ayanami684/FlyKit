@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.CouiPageDefaults
 import com.itos.coui.layout.Divider
@@ -62,8 +65,12 @@ internal fun EdgeScreen(
     restartScope: () -> Unit,
 ) {
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Framework.refresh() }
     val dismiss = { panel = null }
     val self = LocalContext.current.packageName
+    val app = LocalContext.current.applicationContext
+    val updates = remember(app) { UpdateSession(app) }
+    LaunchedEffect(updates) { updates.refresh() }
     val launchable = remember(apps, self) { apps?.filterNot { it.packageName == self } }
     val excludable = remember(apps) { apps?.filterNot { it.isTool } }
     val available = remember(launchable, settings.apps) {
@@ -73,11 +80,14 @@ internal fun EdgeScreen(
         ProvideCouiMenuBackdrop { backdrop ->
             Box(backdrop.fillMaxSize().background(CouiPageDefaults.themeColors().background)) {
                 IrisPages(
+                    updates = updates,
+                    allowPrompt = panel == null,
                     showHelp = { panel = Panel.Help },
                     restartScope = { panel = Panel.Restart },
                     detail = { page, back ->
                         when (page) {
                             DetailPage.Preview -> TriggerPreview(settings.side, back)
+                            DetailPage.Updates -> UpdatePage(updates, back)
                             DetailPage.Shortcuts, DetailPage.Enable -> ShortcutPage(
                                 apps = launchable, settings = settings, requestedEnable = page == DetailPage.Enable,
                                 loadFailed = loadFailed, retry = retry, onDismiss = back,
@@ -165,7 +175,7 @@ internal fun EdgeScreen(
                     )
                     Panel.Help -> CouiAlertDialog(
                         visible = true, title = "使用说明",
-                        message = "在 LSPosed 中启用模块，勾选「系统界面」并重启系统界面。\n\n要禁用小窗左右边缘缩放，还需勾选「系统框架」并软重启。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n游戏模式和游戏应用中自动停用。小窗和工具支持情况由系统决定。",
+                        message = "在 LSPosed 中启用模块，进入 FlyKit「设置」申请侧滑手势作用域，授权后重启系统界面。\n\n要禁用小窗左右边缘缩放，还需申请小窗缩放作用域，授权后软重启 Android。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n在应用内从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n在桌面、最近任务、系统通话界面、分屏、游戏模式和游戏应用中，手势自动停用。展开通知栏或控制中心时也会停用。小窗和工具支持情况由系统决定。",
                         confirmText = "知道了", onConfirm = dismiss, onDismiss = dismiss,
                     )
                     Panel.Exclusions -> ExclusionPicker(

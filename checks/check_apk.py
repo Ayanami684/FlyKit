@@ -42,6 +42,7 @@ def inspect(apk):
 
 DETECTOR = "Lcom/oplus/systemui/navigationbar/gesture/sidegesture/SideGestureDetector;"
 ZOOM = "Lcom/oplus/zoomwindow/OplusZoomWindowManager;"
+SPLIT = "Lcom/oplus/splitscreen/OplusSplitScreenManager;"
 HANDLER = "Lcom/android/systemui/navigationbar/gestural/DisplayBackGestureHandlerImpl;"
 ZONES = "Lcom/android/systemui/navigationbar/SideGestureConfigurationEx;"
 SHARED = "Lcom/android/systemui/shared/system/"
@@ -61,6 +62,7 @@ METHODS = {
     "onMotionEventImpl": DETECTOR+".onMotionEventImpl(Landroid/view/MotionEvent;Ljava/util/Map;)V",
     "shouldRespondToGesture": DETECTOR+".shouldRespondToGesture()Z",
     "getInstance": ZOOM+".getInstance()"+ZOOM,
+    "isInSplitScreenMode": SPLIT+".isInSplitScreenMode()Z",
     "startZoomWindow": ZOOM+".startZoomWindow(Landroid/content/Intent;Landroid/os/Bundle;ILjava/lang/String;)I",
     "isSupportZoomMode": ZOOM+".isSupportZoomMode(Ljava/lang/String;ILjava/lang/String;Landroid/os/Bundle;)Z",
     "getCurrentUser": "Lcom/oplus/wrapper/app/ActivityManager;.getCurrentUser()I",
@@ -78,10 +80,11 @@ METHODS = {
 }
 FIELDS = {"INSTANCE":GAME, "isInGameMode":"Z", "mDisplaySize":"Landroid/graphics/Point;",
           "mContext":"Landroid/content/Context;", "mIsBackGestureAllowed":"Z", "mDisabledForQuickstep":"Z",
-          "mPipExcludedBounds":"Landroid/graphics/Rect;",
+          "mPipExcludedBounds":"Landroid/graphics/Rect;", "mSysUiFlags":"J", "topActivityType":"I",
           "mSideGestureConfiguration":ZONES, "mDisplayId":"I", "mGestureUIHandler":"Landroid/os/Handler;",
           "inputMonitorCompat":COMPAT, "mInputMonitor":"Landroid/view/InputMonitor;"}
-OWNERS = {"INSTANCE":GAME, "isInGameMode":GAME_BASE, "inputMonitorCompat":HANDLER, "mInputMonitor":COMPAT}
+OWNERS = {"INSTANCE":GAME, "isInGameMode":GAME_BASE, "inputMonitorCompat":HANDLER, "mInputMonitor":COMPAT,
+          "topActivityType":"Landroid/app/ActivityManager$RunningTaskInfo;"}
 
 
 def check(ok, name):
@@ -96,8 +99,10 @@ if __name__ == "__main__":
         def meta(name):
             return archive.read("META-INF/xposed/"+name).decode().strip()
         check(meta("java_init.list") == "io.github.aiexile.flykit.EdgeModule", "entry point")
-        check(set(meta("scope.list").splitlines()) == {"com.android.systemui", "system"}, "module scopes")
-        check("staticScope=true" in meta("module.prop"), "static scope")
+        props = dict(line.split("=", 1) for line in meta("module.prop").splitlines())
+        check(props.get("minApiVersion") == props.get("targetApiVersion") == "102", "libxposed API 102")
+        check(props.get("staticScope") == "false" and "META-INF/xposed/scope.list" not in archive.namelist(),
+              "dynamic scope")
         check(archive.read("assets/flyme_more.png").startswith(b"\x89PNG\r\n\x1a\n"), "more icon")
         # Optimized resources get short paths. Verify the actual day/night clips instead.
         clips = {hashlib.sha256(archive.read(item)).hexdigest() for item in archive.infolist()
@@ -107,20 +112,25 @@ if __name__ == "__main__":
     classes, _, _, strings = inspect(sys.argv[1])
     check("Lio/github/aiexile/flykit/EdgeModule;" in classes, "module class")
     for name in ["SettingsActivity", "ConfigProvider", "MoreMenu", "SidebarTool", "ui/IrisPagesKt",
-                 "GestureTrace", "GestureReport", "LogExport"]:
+                 "GestureTrace", "GestureReport", "LogExport", "MenuWindow", "MoreMenuContent",
+                 "MenuGrid", "MenuTile"]:
         check("Lio/github/aiexile/flykit/"+name+";" in classes, name)
-    for value in ["FlyKit.More", "saveShortcuts", "com.coloros.smartsidebar",
+    check("Landroidx/recyclerview/widget/RecyclerView;" in classes, "menu RecyclerView")
+    check("Lio/github/aiexile/flykit/MenuContext;" not in classes, "obsolete menu resource wrapper")
+    for value in ["FlyKit.More", "saveShortcuts", "com.coloros.smartsidebar", "com.android.launcher", "com.android.incallui",
                   "content://io.github.aiexile.flykit.settings/selection"]:
         check(value in strings, value)
     check(not any(c.startswith(("Lio/github/iriscore/", "Ldev/xc/edge/",
                                 "Lorg/luckypray/dexkit/")) for c in classes), "legacy code")
     check(not any(c.startswith("Lio/github/libxposed/api/") for c in classes), "compileOnly API")
     check("Lio/github/libxposed/service/XposedProvider;" in classes, "remote preference service")
+    for value in ("com.android.systemui", "system", "requestScope", "onScopeRequestApproved", "onScopeRequestFailed"):
+        check(value in strings, value)
     for name in [*SIDE_FIELDS, "updateTouchRegionInFlexible", "disableSideResize",
                  *(c[1:-1].replace("/", ".") for c in (CAPTION, REGIONS, TASK_CAPTION))]:
         check(name in strings, name)
     for name in [*METHODS, *FIELDS, "extra_window_mode", DETECTOR[1:-1].replace("/","."),
-                 ZOOM[1:-1].replace("/","."), "com.oplus.wrapper.app.ActivityManager",
+                 ZOOM[1:-1].replace("/","."), SPLIT[1:-1].replace("/","."), "com.oplus.wrapper.app.ActivityManager",
                  GAME[1:-1].replace("/","."), GAME_BASE[1:-1].replace("/","."),
                  HANDLER[1:-1].replace("/","."), LISTENER[1:-1].replace("/","."), INJECTOR[1:-1].replace("/",".")]:
         check(name in strings, name)
@@ -128,12 +138,13 @@ if __name__ == "__main__":
     classes, methods, fields, strings = inspect(sys.argv[2])
     for cls in (DETECTOR,HANDLER,COMPAT,LISTENER,RECEIVER,ZONES,INJECTOR,GAME,GAME_BASE):
         check(cls in classes, cls)
-    for method in [*METHODS.values(), RECEIVER+".dispose()V"]:
+    signatures = [*METHODS.values(), RECEIVER+".dispose()V", SPLIT+".getInstance()"+SPLIT]
+    for method in signatures:
         check(method in methods, method)
     for name, ty in FIELDS.items():
         check(OWNERS.get(name,DETECTOR)+"."+name+":"+ty in fields, name)
     check("extra_window_mode" in strings, "extra_window_mode")
-    print(f"SystemUI gesture and zoom references OK ({len(METHODS)+1} methods, {len(FIELDS)} fields)")
+    print(f"SystemUI gesture, split and zoom references OK ({len(signatures)} methods, {len(FIELDS)} fields)")
     if len(sys.argv) == 4:
         METHODS["updateTouchRegionInFlexible"] = REGIONS+".updateTouchRegionInFlexible(IIZF"+CAPTION+"Z)V"
         FIELDS.update(dict.fromkeys(SIDE_FIELDS, "Landroid/graphics/Rect;"))

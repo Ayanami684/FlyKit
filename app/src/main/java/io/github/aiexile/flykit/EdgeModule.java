@@ -21,7 +21,7 @@ public final class EdgeModule extends XposedModule {
             "com.oplus.systemui.navigationbar.gesture.sidegesture.SideGestureDetector";
     private boolean host, installed;
     private volatile boolean disabled;
-    private Field context, displaySize;
+    private Field context, displaySize, sysUiFlags;
     private Method shouldRespond, displayId;
     private Field backEnabled, quickstepDisabled, pip, monitorCompat, inputMonitor;
     private Method claimPointers;
@@ -53,6 +53,11 @@ public final class EdgeModule extends XposedModule {
             Class<?> type = Class.forName(DETECTOR, false, loader);
             context = field(type, "mContext");
             displaySize = field(type, "mDisplaySize");
+            try {
+                sysUiFlags = field(type, "mSysUiFlags");
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                log(Log.WARN, Zoom.TAG, "Notification panel state unavailable", e);
+            }
             shouldRespond = type.getDeclaredMethod("shouldRespondToGesture");
             shouldRespond.setAccessible(true);
             displayId = MotionEvent.class.getMethod("getDisplayId");
@@ -230,7 +235,7 @@ public final class EdgeModule extends XposedModule {
         private int pointerId, deviceId;
         private long downTime, replayTime = -1;
         private final GesturePolicy policy;
-        private boolean claimed, waiting;
+        private boolean claimed, waiting, revealBlocked;
         private final Runnable timeout = () -> clear("timeout");
         private final Runnable retryCorners = this::syncCorners;
 
@@ -434,6 +439,21 @@ public final class EdgeModule extends XposedModule {
             }
         }
 
+        private long systemUiFlags() {
+            // The active pointer is already cleared when the More menu returns a choice.
+            try {
+                return sysUiFlags==null || primary==null ? 0L : sysUiFlags.getLong(primary);
+            } catch (IllegalAccessException | RuntimeException e) {
+                sysUiFlags=null;
+                Log.w(Zoom.TAG,"Notification panel state unavailable",e);
+                return 0L;
+            }
+        }
+
+        private boolean blocked(Zoom.Config config, Swipe origin) {
+            return policy.blocked(config,origin,systemUiFlags());
+        }
+
         void observe(Object target, MotionEvent e, Map<?, ?> map, long streamTime) throws ReflectiveOperationException {
             if (menu!=null) return;
             int action = e.getActionMasked();
@@ -461,15 +481,25 @@ public final class EdgeModule extends XposedModule {
                         snapshot == null ? Swipe.BOTH : snapshot.side(), radii.forSide(e.getX()<size.x/2f));
                 if (swipe == null) { clear(); return; }
                 interior=map==null;
-                if (!zoom.unlocked() || !Boolean.TRUE.equals(shouldRespond.invoke(target))
+                if (!zoom.unlocked()) { clear(); return; }
+                if (!Boolean.TRUE.equals(shouldRespond.invoke(target))
                         || claimPointers==null || !backEnabled.getBoolean(target) || quickstepDisabled.getBoolean(target)
-                        || (!interior && !monitorCompat.getDeclaringClass().isInstance(map.get(0)))) { clear(); return; }
+                        || (!interior && !monitorCompat.getDeclaringClass().isInstance(map.get(0)))) {
+                    GestureTrace.navigation("corner skipped navigation unavailable");
+                    clear(); return;
+                }
                 // mExcludeRegion is for system Back. Apps can put their entire bottom
                 // bar there. Keep the corner candidate until MOVE confirms a diagonal.
                 Rect pipRect=(Rect)pip.get(target);
                 int x=(int)e.getX(), y=(int)e.getY();
-                if ((pipRect!=null && pipRect.contains(x,y))
-                        || (snapshot!=null && policy.blocked(snapshot,swipe))) { clear(); return; }
+                if (pipRect!=null && pipRect.contains(x,y)) {
+                    GestureTrace.navigation("corner skipped pip");
+                    clear(); return;
+                }
+                if (snapshot!=null && blocked(snapshot,swipe)) {
+                    GestureTrace.navigation("corner skipped policy");
+                    clear(); return;
+                }
                 trace = new GestureTrace(downTime);
                 boolean unbatched=interior && corners.immediate(true);
                 trace.mark("begin " + (interior ? "inner" : "navigation") + (swipe.left ? " left" : " right")
@@ -492,11 +522,12 @@ public final class EdgeModule extends XposedModule {
                 snapshot = zoom.config;
                 if (snapshot == null) return;
                 swipe = Swipe.begin(downX, downY, swipe.width, swipe.height, snapshot.side(), radii.forSide(swipe.left));
-                if (swipe == null || policy.blocked(snapshot,swipe)) { clear("policy"); return; }
+                if (swipe == null || blocked(snapshot,swipe)) { clear("policy"); return; }
             }
             float x=e.getX()/density, y=e.getY()/density;
             if (swipe.straight(x,y)) { clear("straight"); return; }
             if (!swipe.diagonal(x,y) || snapshot != zoom.config) return;
+            if (GesturePolicy.panelVisible(systemUiFlags())) { clear("policy"); return; }
             // Only the channel that received DOWN may claim this pointer.
             Object compat=interior ? corners.monitorCompat() : monitorCompat.get(map.get(Display.DEFAULT_DISPLAY));
             Object monitor=inputMonitor.get(compat);
@@ -530,6 +561,12 @@ public final class EdgeModule extends XposedModule {
         }
 
         private void showPanel(MotionEvent e) {
+            if (blocked(snapshot,swipe)) {
+                // Back has already received CANCEL. Keep this stream local until UP.
+                revealBlocked=true;
+                trace.mark("wheel skipped policy");
+                return;
+            }
             trace.mark("wheel requested cold=" + (window == null));
             if (window == null) {
                 Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
@@ -554,8 +591,11 @@ public final class EdgeModule extends XposedModule {
             float x=e.getX()/density, y=e.getY()/density;
             if (panel==null) {
                 // A small diagonal at the start can still turn into a Home swipe.
-                if (swipe.canShow(x,y)) showPanel(e);
-                else { if (action==MotionEvent.ACTION_UP) clear("released before reveal"); return; }
+                if (!revealBlocked && swipe.canShow(x,y)) showPanel(e);
+                if (panel==null) {
+                    if (action==MotionEvent.ACTION_UP) clear("released before reveal");
+                    return;
+                }
             }
             panel.update(x,y);
             if (action == MotionEvent.ACTION_UP) {
@@ -574,25 +614,32 @@ public final class EdgeModule extends XposedModule {
             try {
                 Zoom.Config config=snapshot;
                 Swipe origin=swipe;
-                boolean launch=index>=0 && config==zoom.config && !policy.blocked(config,swipe);
+                boolean launch=index>=0 && config==zoom.config && !blocked(config,swipe);
                 String id=launch ? config.apps().get(index).pkg() : null;
                 GestureTrace session=trace;
                 session.mark("selection index=" + index + " launch=" + launch + " waiting=" + waiting);
-                if (BuildConfig.APPLICATION_ID.equals(id) || SidebarTool.find(id)!=null) panel.close();
+                boolean more=BuildConfig.APPLICATION_ID.equals(id);
+                StripView wheel=panel;
+                long selectedAt=SystemClock.uptimeMillis();
+                if (more) wheel.releaseForMenu();
+                else if (SidebarTool.find(id)!=null) panel.close();
                 else panel.dismiss();
                 panel=null;
                 clear("selection");
                 Log.i(Zoom.TAG,"Selected slot="+index);
-                if (BuildConfig.APPLICATION_ID.equals(id)) {
-                    if (!zoom.unlocked() || zoom.currentUserId()!=0) return;
+                if (more) {
+                    if (!zoom.unlocked() || zoom.currentUserId()!=0) { wheel.close(); return; }
                     try {
-                        menu=new MoreMenu(window,zoom,config,choice -> {
+                        menu=new MoreMenu(window,zoom,config,session,selectedAt,wheel::close,choice -> {
                             clear();
-                            if (choice!=null && config==zoom.config && !policy.blocked(config,origin))
-                                zoom.launch(config,choice,session);
+                            // Saving shortcuts refreshes the wheel while this menu stays open.
+                            Zoom.Config current=zoom.config;
+                            if (choice!=null && current!=null && !blocked(current,origin))
+                                zoom.launch(current,choice,session);
                         });
                         menu.show();
                     } catch (Throwable e) {
+                        wheel.close();
                         clear();
                         Log.w(Zoom.TAG,"Unable to show menu",e);
                     }
@@ -618,7 +665,7 @@ public final class EdgeModule extends XposedModule {
                 try { panel.close(); } catch (Throwable t) { Log.w(Zoom.TAG, "Panel cleanup", t); }
             }
             cornerClaim=null;
-            claimed=false; waiting=false; interior=false; replayTime=-1;
+            claimed=false; waiting=false; revealBlocked=false; interior=false; replayTime=-1;
             panel = null; detector = null; swipe = null; snapshot = null;
         }
     }

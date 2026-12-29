@@ -14,7 +14,7 @@
 
 ## 作用域和重启
 
-模块使用 libxposed API 101，在 LSPosed 中按需勾选[作用域](../app/src/main/resources/META-INF/xposed/scope.list)。
+模块使用 libxposed API 102，由[运行环境页面](../app/src/main/java/io/github/aiexile/flykit/ui/Framework.kt)按功能动态申请作用域，在 LSPosed 中确认授权。
 
 | 功能 | 作用域 | 首次授权或更新对应代码后 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@
 - [设置界面](../app/src/main/java/io/github/aiexile/flykit/ui)提供三页导航、快捷项编辑、触发范围预览和停用名单。编辑页和预览页通过 Miuix Navigation 处理展开转场和预测性返回。
 - [SettingsActivity](../app/src/main/java/io/github/aiexile/flykit/SettingsActivity.kt) 枚举应用并写入配置。[ConfigProvider](../app/src/main/java/io/github/aiexile/flykit/ConfigProvider.java) 只允许系统界面读取配置、更新快捷项及回复诊断。
 - [EdgeModule](../app/src/main/java/io/github/aiexile/flykit/EdgeModule.java)、CornerInput、[Swipe](../app/src/main/java/io/github/aiexile/flykit/Swipe.java) 和 GesturePolicy 处理触摸输入。StripView 和轮盘预览共用 `Swipe.Arc` 坐标。
-- [MoreMenu](../app/src/main/java/io/github/aiexile/flykit/MoreMenu.kt) 显示悬浮菜单，SidebarTool 调用系统工具，Zoom 请求原生小窗。模块从智能侧边栏读取工具图标，无需网络权限。
+- [MoreMenu](../app/src/main/java/io/github/aiexile/flykit/MoreMenu.kt) 显示悬浮菜单，SidebarTool 调用系统工具，Zoom 请求原生小窗。工具图标从本机智能侧边栏读取。
 - [SideResize](../app/src/main/java/io/github/aiexile/flykit/SideResize.java) 在系统框架合并小窗触摸区域前清空左右边缘及其扩展区域。开关默认关闭，通过 LSPosed 远程偏好保存。切换后重新打开小窗生效，两个下角、底边和顶部控件保持系统行为。
 
 ## 手势与轮盘
@@ -37,17 +37,43 @@
 
 起滑向内和向上的位移各达到 3 dp 且方向符合斜滑要求时接管手势。角落内侧的独立输入通道仅在识别期间暂停合并移动事件。超过 50 dp、方向仍符合要求时展开轮盘。应用为系统返回手势设置的排除区不会缩小触发范围。如果与某个应用的斜滑操作冲突，可将它加入「停用名单」。
 
-手势启用且主用户解锁后，「更多」在后台准备应用列表和首屏图标。滚动或搜索时按需加载其他图标，额外缓存最多 24 个。安装、卸载或更改应用及系统配置变化后会重新准备。缓存只保留在系统界面进程的内存中。
+手势开始、轮盘展开和选中快捷项时会检查当前场景。「更多」中的选择也会重新检查。桌面和最近任务根据前台活动类型、桌面启动意图及系统桌面包名识别。系统通话界面按前台包名 `com.android.incallui` 识别。通知栏和控制中心读取 `SideGestureDetector.mSysUiFlags`，分屏使用 `OplusSplitScreenManager.isInSplitScreenMode()`，避免误拦普通小窗。这些限制始终生效，无需额外作用域。
+
+「更多」使用 Android 原生 View 和四列 RecyclerView。系统允许跨窗口模糊时，圆角面板使用模糊背景，关闭模糊时使用不透明背景。点顶部「FlyKit 设置」进入应用，点「展开」查看其余工具。编辑轮盘后点「完成」保存并返回当前菜单，点「取消」放弃本次修改。
+
+手势启用且主用户解锁后，「更多」在后台准备应用列表、首屏图标和「展开」的四格预览。滚动或搜索时按需加载其他图标，额外缓存最多 24 个。安装、卸载或更改应用及系统配置变化后会重新准备。缓存只保留在系统界面进程的内存中。
 
 选择 1 至 6 个快捷项。设置页中移除最后一项会关闭手势，在同一次编辑中重新选择可恢复开启。悬浮菜单中至少保留一项才能保存。双侧模式下，轻点预览里的方向按钮可以切换预览方向。
+
+## 检测更新
+
+启动设置界面或重新检测时，[GitHubUpdates](../app/src/main/java/io/github/aiexile/flykit/GitHubUpdates.kt) 匿名查询 `Ayanami684/FlyKit` 的 GitHub 标签，按主版本、次版本和修订号取最高版本，忽略预发布和非版本标签。仓库需公开可读。版本检测以标签为准，更新日志来自该标签对应的 Release 正文，工作流完成后才有 APK。启动弹窗、首页提示和更新页共享一次检测结果。网络故障时可用上次缓存的新版信息继续操作。
+
+发布前同步修改 `versionName`、`versionCode` 和[内置更新日志](../app/src/main/res/values/changelog.xml)，用与 `versionName` 一致的标签（如 `0.7.11` 或 `v0.7.11`）触发发布工作流。内置日志仅在版本号与当前安装包一致时显示。
+
+用户点击下载后，[ApkDownloads](../app/src/main/java/io/github/aiexile/flykit/ApkDownloads.kt) 通过 JobScheduler 调度后台任务。临时文件按标签、附件 ID 和大小分开保存。恢复时发送 Range 请求，服务端返回完整响应则覆盖重下。发布到公共 `Download/` 目录前核对大小、GitHub 提供的 SHA-256（若有）、应用包名及版本。安装由用户确认，安装包须与已安装应用签名兼容。
+
+下载前可选择「跳过此版本」。该标签的启动弹窗和首页提示会隐藏，新标签照常提醒。通过「关于 → 检测更新」仍可下载此版本或恢复提醒。下载中或暂停后可点左侧「取消下载」清除未完成的文件，下次下载会从头开始。
+
+收到 `MY_PACKAGE_REPLACED` 或再次打开应用时，按已安装版本和下载记录清理旧文件。只删除记录中内容摘要匹配的安装包和过期的私有下载片段。取消安装时保留新版 APK。
+
+## 设备信息
+
+「设置」页显示运行环境、设备信息和诊断。设备名称优先使用本机的商品名，无法读取时尝试系统设备名称。处理器名称优先匹配本机 ColorOS 设置中的型号表，缺少对应条目时使用内置对照表。匹配在本地完成，无法确定具体型号时显示系列或厂商名称。
 
 ## 诊断日志
 
 出现异常后尽快打开「设置 → 诊断 → 收集详细日志」。无需事先连接电脑或开启录制。等待保存结果，在手机的 `Download/FlyKit/` 中找到对应时间的 TXT 文件。请保留这份文件和大致发生时间，避免在收集前重启系统界面。文件不会自动上传。
 
-系统界面在内存中循环保留约 96 Ki 字符的近期记录，写满后覆盖旧行，进程重启后清空。记录包括角落候选手势的位置、移动批次、接管及取消、附近的最近任务动画、轮盘绘制、焦点及关闭原因。点击收集后，FlyKit 会申请 Root 补充日志缓冲区中仍可用的输入分发和动画标记。拒绝授权仍可保存模块记录。仅输出预定义的系统事件，不保存原始 logcat、窗口标题、应用包名或屏幕内容。
+系统界面在内存中循环保留约 96 Ki 字符的角落手势记录，包括位置、移动批次、接管及取消、轮盘绘制、焦点及关闭原因。另存最近 512 条记录，涵盖最近任务动画和跳过角落手势的原因。写满后覆盖旧行，进程重启后清空。
 
-时间线按本机时间排列。`#` 后是手势按下时的系统运行毫秒数，`+` 后为收到回调时距按下的毫秒数。每个 `毫秒@x,y` 为按下后该时刻的触摸坐标，单位为像素。Shell 和系统事件按时间对齐，同一时间出现不代表存在因果关系。首帧提交也不保证屏幕已显示那一帧。
+点击收集后，FlyKit 会申请 Root，补充系统缓冲区中的输入分发、窗口焦点、壁纸层显隐和桌面上滑记录。导出包含收集前 3 分钟内仍可读取的事件，即使没有触发轮盘也会保留。更早的角落手势仍会匹配附近的系统记录。桌面历史容量有限，`quickstepMarkers=0` 表示没有读到近期的桌面手势标记。拒绝授权仍可保存模块记录。仅输出预定义的系统事件，不保存原始日志、窗口标题、应用包名或屏幕内容。
+
+`flykitMonitor=true` 只表示输入分发列表中包含 FlyKit 监听器。`pilfer returned` 表示接管调用返回，`wheel draw first` 表示轮盘首次绘制。`quickstep settled` 记录桌面最终执行的动作。壁纸层可见时仍可能被其他窗口遮挡。
+
+排查「更多」唤起延迟时，`menu create cached=true` 表示初始列表与首屏图标已预加载。`menu first frame committed elapsedMs=…` 记录从选中「更多」到菜单首帧提交的毫秒数。首帧提交不保证屏幕已显示那一帧。
+
+时间线按本机时间排列。`#` 后是手势按下时的系统运行毫秒数，`+` 后为收到回调时距按下的毫秒数。每个 `毫秒@x,y` 为按下后该时刻的触摸坐标，单位为像素。Shell 和系统事件按时间对齐，同一时间出现不代表存在因果关系。
 
 ## 自动检查
 
@@ -68,6 +94,8 @@ python checks/check_apk.py app/build/outputs/apk/debug/app-debug.apk '<目标固
 ### 侧滑手势
 
 真机脚本 `python checks/device_swipes.py <设备序列号>` 会打开设置页并执行 10 次滑动，只适用于已解锁、1216 × 2640、560 dpi 的 PLZ110。先启用双侧手势并配置至少一个快捷应用，运行期间保持手机空闲。
+
+手动检查自动停用时，在桌面、最近任务、系统通话界面和分屏中分别从左右下角斜滑，再从普通应用展开通知栏和控制中心重复测试。各场景均应保留系统手势且不出现轮盘。每次回到普通应用或收起面板后，轮盘应恢复。另检查普通拨号页和悬浮小窗，确认仍能触发。
 
 ### 小窗缩放
 

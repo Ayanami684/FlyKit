@@ -38,6 +38,7 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch(Dispatchers.IO) { ApkDownloads.cleanup(applicationContext) }
         splashScreen.finishLaunchAnimation()
         enableEdgeToEdge()
         // ColorOS 17 needs a layout update after attachment to send continuous BackEvents.

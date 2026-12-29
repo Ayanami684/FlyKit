@@ -16,22 +16,9 @@ import androidx.compose.ui.res.vectorResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.aiexile.flykit.R
 import io.github.aiexile.flykit.SideResize
-import io.github.libxposed.service.XposedService
-import io.github.libxposed.service.XposedServiceHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-// The service retains this listener for the process lifetime. Keep activities out of it.
-private object Framework : XposedServiceHelper.OnServiceListener {
-    var service by mutableStateOf<XposedService?>(null)
-        private set
-    init { XposedServiceHelper.registerListener(this) }
-    override fun onServiceBind(service: XposedService) { this.service = service }
-    override fun onServiceDied(service: XposedService) {
-        if (this.service === service) this.service = null
-    }
-}
 
 @Composable
 internal fun SideResizeSwitch() {
@@ -40,7 +27,7 @@ internal fun SideResizeSwitch() {
     val scope = rememberCoroutineScope()
     var resumed by remember { mutableStateOf(false) }
     var prefs by remember(service) { mutableStateOf<SharedPreferences?>(null) }
-    var scoped by remember(service) { mutableStateOf(false) }
+    val scoped = Framework.granted?.contains(ModuleScope.Resize.target)
     var checked by remember(service) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
@@ -50,11 +37,10 @@ internal fun SideResizeSwitch() {
     LaunchedEffect(service, resumed) {
         if (service == null || !resumed) return@LaunchedEffect
         try {
-            val (store, active) = withContext(Dispatchers.IO) {
-                service.getRemotePreferences(SideResize.GROUP) to ("system" in service.scope)
+            val store = withContext(Dispatchers.IO) {
+                service.getRemotePreferences(SideResize.GROUP)
             }
             checked = store.getBoolean(SideResize.KEY, false)
-            scoped = active
             prefs = store
         } catch (error: RuntimeException) {
             prefs = null
@@ -66,7 +52,8 @@ internal fun SideResizeSwitch() {
         title = "禁用左右边缘缩放",
         summary = when {
             store == null -> "请在 LSPosed 中启用 FlyKit"
-            !scoped -> "需勾选「系统框架」并软重启"
+            scoped == null -> "请在「设置」中检查系统框架作用域"
+            !scoped -> "请在「设置」中申请系统框架作用域并软重启"
             else -> "保留左右下角缩放，重新打开小窗生效"
         },
         icon = ImageVector.vectorResource(R.drawable.ic_resize_sides),

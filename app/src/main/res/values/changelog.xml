@@ -1,0 +1,4 @@
+<resources>
+    <string name="changelog_version" translatable="false">0.7.11</string>
+    <string name="changelog">• 打开 FlyKit 时自动检测 GitHub 新版本。可在首页查看更新，也可跳过此版本，之后在「关于 → 检测更新」恢复提醒。\n\n• 下载更新时支持暂停、续传和取消。取消只清除未完成的下载，升级成功后自动清理旧安装包。\n\n• 侧滑手势和小窗缩放可分别申请作用域。请使用支持 libxposed API 102 的 LSPosed。\n\n• 优化「更多」菜单和设备信息显示。在桌面、最近任务、分屏等场景自动暂停侧滑手势，减少误触。</string>
+</resources>

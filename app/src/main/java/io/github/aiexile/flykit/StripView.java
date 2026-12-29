@@ -142,8 +142,7 @@ final class StripView extends View {
         return true;
     }
 
-    void dismiss() {
-        trace.mark("wheel dismiss");
+    private void stopInput() {
         if (tapListener!=null) {
             releaseTap();
             WindowManager.LayoutParams lp=(WindowManager.LayoutParams)getLayoutParams();
@@ -151,6 +150,17 @@ final class StripView extends View {
             lp.flags &= ~WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
             wm.updateViewLayout(this,lp);
         }
+    }
+
+    void releaseForMenu() {
+        stopInput();
+        // A stalled SystemUI main thread must never leave the wheel on screen.
+        postDelayed(this::close,250);
+    }
+
+    void dismiss() {
+        trace.mark("wheel dismiss");
+        stopInput();
         long now = SystemClock.uptimeMillis();
         end = Math.max(now,start+380);
         if (selected >= 0) mark(selected,now);

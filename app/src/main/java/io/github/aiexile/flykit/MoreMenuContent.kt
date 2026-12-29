@@ -1,340 +1,287 @@
 package io.github.aiexile.flykit
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.itos.coui.icons.CouiIcons
-import com.itos.coui.menu.CouiMenuDefaults
-import com.itos.coui.scroll.rememberCouiOverscrollEffect
-import com.itos.coui.text.CouiTextKind
-import com.itos.coui.text.Text
-import com.itos.coui.text.rememberCouiTextStyle
-import com.itos.coui.theme.CouiTheme
-import io.github.aiexile.flykit.ui.AppSearchField
-import io.github.aiexile.flykit.ui.shortcutIcon
-import java.util.Locale
+import android.view.WindowInsets
+import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
+import androidx.recyclerview.widget.GridLayoutManager
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
-private val TileSize = 46.dp
+@SuppressLint("ViewConstructor", "SetTextI18n")
+internal class MoreMenuContent(
+    context: Context,
+    private val zoom: Zoom,
+    private var snapshot: Zoom.Config,
+    private val finish: (String?) -> Unit,
+) : FrameLayout(context) {
+    private val scope = MainScope()
+    private val style = MenuStyle(context)
+    private val cache = zoom.menuCache
+    private val slots get() = snapshot.apps.filterNot { it.pkg == BuildConfig.APPLICATION_ID }
+    private val pinned = slots.associate { it.pkg to it.icon }
+    private var saving = false
+    private var draft: List<Zoom.Item>? = null
+    private var expanded = false
+    private var query = ""
+    private var editor: EditText? = null
+    private val header = FrameLayout(context)
+    private val close = action("关闭") { cancel() }
+    private val edit = action("编辑") { edit() }
+    private val settings = action("FlyKit 设置  ›") { finish(Zoom.OPEN_SETTINGS) }.apply {
+        contentDescription = "打开 FlyKit 设置"
+        setTextColor(style.accent)
+        setAutoSizeTextTypeUniformWithConfiguration(11, 16, 1, TypedValue.COMPLEX_UNIT_DIP)
+    }
+    private val count = text("", 17f).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        isVisible = false
+    }
+    private val selected = LinearLayout(context)
+    private val search = LinearLayout(context)
+    private val prompt = text("搜索工具或应用", 15f).apply {
+        setTextColor(style.secondary)
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private val clear = text("×", 22f).apply {
+        contentDescription = "清空搜索"
+        isVisible = false
+        setOnClickListener { editor?.text?.clear() }
+    }
+    private val grid = MenuGrid(style, scope, cache, pinned, ::choose) {
+        expanded = !expanded
+        filter()
+    }
+    private val list = grid.createView(context)
+    private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
-@Composable
-internal fun MoreMenuContent(zoom: Zoom, snapshot: Zoom.Config, finish: (String?) -> Unit) {
-    val catalog = remember { MenuCatalog(zoom.menuCache, snapshot) }
-    val focus = LocalFocusManager.current
-    val enter = remember { Animatable(0f) }
-    LaunchedEffect(catalog) { catalog.load() }
-    LaunchedEffect(enter) { enter.animateTo(1f, tween(125)) }
-
-    var query by remember { mutableStateOf("") }
-    var searching by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf<List<Zoom.Item>?>(null) }
-    fun search(active: Boolean) {
-        searching = active
-        if (!active) {
-            query = ""
-            focus.clearFocus()
-        }
-    }
-    fun cancel() {
-        if (draft != null) draft = null else finish(null)
-    }
-    fun edit() {
-        val selection = draft
-        if (selection == null) {
-            draft = catalog.original
-        } else if (selection.isNotEmpty()) {
-            val ids = selection.map { it.id }
-            if (ids.joinToString(",") != snapshot.stored) zoom.saveShortcuts(snapshot, ids.toTypedArray())
-            finish(null)
-        }
-    }
-    fun choose(item: Zoom.Item) {
-        val selection = draft
-        if (selection == null) {
-            finish(item.id)
-        } else if (selection.any { it.id == item.id }) {
-            draft = selection.filterNot { it.id == item.id }
-        } else if (selection.size < Swipe.MAX) {
-            draft = selection + item
-        } else {
-            Toast.makeText(zoom.context, "最多选择 ${Swipe.MAX} 项，请先移除一项", Toast.LENGTH_SHORT).show()
-        }
-    }
-    BackHandler { if (searching || query.isNotEmpty()) search(false) else cancel() }
-
-    val style = CouiMenuDefaults.style()
-    val background = style.colors.surface.copy(alpha = 1f)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        // Keep outside taps separate from the panel so gaps in the grid never close it.
-        Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { finish(null) } })
-        BoxWithConstraints(
-            Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 6.dp)
-                .sizeIn(maxWidth = 424.dp, maxHeight = 578.dp).fillMaxSize()
-                .graphicsLayer {
-                    alpha = enter.value
-                    scaleX = .94f + .06f * enter.value
-                    scaleY = scaleX
-                }
-                .clip(style.shape).background(background)
-                .border(.5.dp, style.colors.outlineVariant, style.shape)
-                .pointerInput(focus) { detectTapGestures { focus.clearFocus() } },
-        ) {
-            val compact = maxHeight < 275.dp && searching
-            Column(Modifier.fillMaxSize().padding(vertical = if (compact) 4.dp else 10.dp)) {
-                if (!compact) {
-                    MenuHeader(draft?.size, ::cancel, ::edit) { finish(Zoom.OPEN_SETTINGS) }
-                    draft?.let { SelectedShortcuts(it, catalog, ::choose) }
-                }
-                AppSearchField(query, searching, "搜索工具或应用", { query = it }, ::search, background)
-                MenuGrid(catalog, query, draft, Modifier.weight(1f), ::choose)
+    init {
+        isFocusableInTouchMode = true
+        descendantFocusability = FOCUS_BEFORE_DESCENDANTS
+        setOnClickListener { hideKeyboard() }
+        header.addView(close, LayoutParams(context.dp(60), MATCH_PARENT, Gravity.START))
+        header.addView(settings, LayoutParams(context.dp(112), MATCH_PARENT, Gravity.CENTER))
+        header.addView(count, LayoutParams(context.dp(112), MATCH_PARENT, Gravity.CENTER))
+        header.addView(edit, LayoutParams(context.dp(60), MATCH_PARENT, Gravity.END))
+        column.addView(header, row(40))
+        selected.gravity = Gravity.CENTER_VERTICAL
+        selected.isVisible = false
+        column.addView(selected, row(48, 6))
+        search.background = pill(style.field)
+        search.gravity = Gravity.CENTER_VERTICAL
+        search.setOnClickListener { startSearch() }
+        search.addView(Magnifier(context, style.secondary), LinearLayout.LayoutParams(context.dp(40), MATCH_PARENT))
+        search.addView(prompt, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+        search.addView(clear, LinearLayout.LayoutParams(context.dp(40), MATCH_PARENT))
+        column.addView(search, row(40, 10))
+        column.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = context.dp(4) })
+        addView(column, MATCH_PARENT, MATCH_PARENT)
+        if (cache.page != null) filter() else {
+            grid.submit(listOf(MenuRow.Heading("正在读取应用…")))
+            scope.launch {
+                if (cache.load() == null) grid.submit(listOf(MenuRow.Heading("无法读取应用"))) else filter()
             }
         }
     }
-}
 
-@Composable
-private fun MenuHeader(count: Int?, cancel: () -> Unit, edit: () -> Unit, openSettings: () -> Unit) {
-    val colors = CouiTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        MenuAction(if (count == null) "关闭" else "取消", colors.onSurface, onClick = cancel)
-        if (count == null) {
-            Row(
-                Modifier.height(44.dp).clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "打开 FlyKit", onClick = openSettings)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(text = "FlyKit", kind = CouiTextKind.ItemTitle, color = colors.onSurface, maxLines = 1)
-                Image(CouiIcons.Outlined.Next, null, Modifier.size(16.dp),
-                    colorFilter = ColorFilter.tint(colors.onSurfaceVariant))
+    private fun row(height: Int, top: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, context.dp(height)).apply {
+        marginStart = context.dp(16)
+        marginEnd = context.dp(16)
+        topMargin = context.dp(top)
+    }
+
+    private fun text(label: String, size: Float) = TextView(context).apply {
+        text = label
+        gravity = Gravity.CENTER
+        typeface = style.medium
+        textSize = size
+        setTextColor(style.text)
+        isSingleLine = true
+        includeFontPadding = false
+    }
+
+    private fun pill(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = context.dp(24).toFloat()
+    }
+
+    private fun action(label: String, click: () -> Unit) = text(label, 14f).apply {
+        background = RippleDrawable(ColorStateList.valueOf(style.placeholder), pill(style.chip), null)
+        setOnClickListener { click() }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Leave a scrollable results area when the IME shortens a landscape window.
+        val height = MeasureSpec.getSize(heightMeasureSpec)
+        val compact = height < context.dp(270)
+        header.isVisible = !compact || editor?.hasFocus() != true
+        selected.isVisible = draft != null && !compact
+        val inset = if (compact) 4 else 18
+        column.setPadding(0, context.dp(inset), 0, 0)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun filter() {
+        val page = cache.page ?: return
+        grid.submit(if (!expanded && query.isBlank()) page.collapsed else MenuRow.rows(page, query, expanded))
+        (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(0, 0)
+    }
+
+    // Keep the IME, spell checker and text editor off the initial display path.
+    private fun startSearch() {
+        val field = editor ?: EditText(context).apply {
+            hint = prompt.text
+            setHintTextColor(style.secondary)
+            setTextColor(style.text)
+            textSize = 15f
+            typeface = style.medium
+            gravity = Gravity.CENTER_VERTICAL
+            background = null
+            setPadding(0, 0, 0, 0)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            doAfterTextChanged {
+                query = it.toString()
+                clear.isVisible = query.isNotEmpty()
+                filter()
             }
-        } else {
-            Text(
-                text = "轮盘 $count/${Swipe.MAX}",
-                modifier = Modifier.semantics { heading() }, kind = CouiTextKind.ItemTitle,
-                color = colors.onSurface, maxLines = 1,
-            )
+            setOnEditorActionListener { _, action, _ ->
+                if (action == EditorInfo.IME_ACTION_SEARCH) { hideKeyboard(); true } else false
+            }
+            setOnFocusChangeListener { _, _ -> this@MoreMenuContent.requestLayout() }
+            search.removeView(prompt)
+            search.addView(this, 1, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            editor = this
         }
-        MenuAction(if (count == null) "编辑" else "完成", colors.accentOnSurface, count != 0, edit)
+        field.requestFocus()
+        field.post {
+            if (field.isAttachedToWindow && field.hasFocus()) field.windowInsetsController?.show(WindowInsets.Type.ime())
+        }
     }
-}
 
-@Composable
-private fun MenuAction(label: String, tint: Color, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(
-        Modifier.size(64.dp, 40.dp).clip(CircleShape)
-            .background(CouiTheme.colorScheme.onSurface.copy(alpha = .06f))
-            .clickable(remember { MutableInteractionSource() }, indication = null,
-                enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text = label, kind = CouiTextKind.ItemValue, maxLines = 1,
-            color = if (enabled) tint else tint.copy(alpha = .38f))
+    private fun hideKeyboard() {
+        if (editor?.hasFocus() == true) {
+            windowInsetsController?.hide(WindowInsets.Type.ime())
+            requestFocus()
+        }
     }
-}
 
-@Composable
-private fun SelectedShortcuts(selection: List<Zoom.Item>, catalog: MenuCatalog, remove: (Zoom.Item) -> Unit) {
-    val colors = CouiTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 6.dp)) {
-        repeat(Swipe.MAX) { index ->
-            val entry = selection.getOrNull(index)
-            val action = if (entry == null) Modifier else Modifier
-                .semantics { contentDescription = "移除${entry.title}" }
-                .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) {
-                    remove(entry)
-                }
-            Box(Modifier.weight(1f).height(48.dp).then(action), contentAlignment = Alignment.Center) {
-                if (entry == null) {
-                    Box(Modifier.shortcutIcon(34.dp).background(colors.onSurface.copy(alpha = .06f)),
-                        contentAlignment = Alignment.Center) {
-                        Image(CouiIcons.Outlined.Add, null, Modifier.size(16.dp),
-                            colorFilter = ColorFilter.tint(colors.onSurfaceVariant))
-                    }
-                } else {
-                    key(entry.id) { MenuIcon(entry, catalog, 34.dp) }
-                    Badge("−", Color(0xffd83440), Modifier.align(Alignment.TopEnd))
+    fun back() {
+        if (editor?.hasFocus() == true || query.isNotEmpty()) {
+            editor?.text?.clear()
+            hideKeyboard()
+        } else cancel()
+    }
+
+    private fun cancel() {
+        if (saving) return
+        if (draft == null) finish(null) else updateDraft(null)
+    }
+
+    private fun edit() {
+        if (saving) return
+        val items = draft
+        hideKeyboard()
+        if (items == null) {
+            updateDraft(slots.map { Zoom.Item(it.pkg, it.title, null) })
+        } else if (items.isNotEmpty()) {
+            val ids = items.map { it.id }
+            if (ids.joinToString(",") == snapshot.stored) return updateDraft(null)
+            saving = true
+            close.isEnabled = false
+            edit.isEnabled = false
+            edit.text = "保存中"
+            zoom.saveShortcuts(snapshot, ids.toTypedArray()) { saved ->
+                scope.launch {
+                    saving = false
+                    close.isEnabled = true
+                    if (saved != null) snapshot = saved
+                    updateDraft(if (saved == null) items else null)
                 }
             }
         }
     }
-}
 
-@Composable
-private fun MenuGrid(
-    catalog: MenuCatalog,
-    query: String,
-    selection: List<Zoom.Item>?,
-    modifier: Modifier,
-    choose: (Zoom.Item) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val term = query.trim().lowercase(Locale.ROOT)
-    val tools = remember(catalog.tools, term) { catalog.tools.filter { it.matches(term) } }
-    val apps = remember(catalog.apps, term) { catalog.apps.orEmpty().filter { it.matches(term) } }
-    val foldable = term.isEmpty() && tools.size > 8
-    val state = rememberLazyGridState()
-    LaunchedEffect(term, expanded) { state.scrollToItem(0) }
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(4), state = state, modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-        overscrollEffect = rememberCouiOverscrollEffect(),
-    ) {
-        fun section(title: String, list: List<Zoom.Item>) {
-            if (list.isEmpty()) return
-            menuHeading(title)
-            items(list, key = { it.id }) { item ->
-                val position = selection?.indexOfFirst { it.id == item.id }
-                val action = when {
-                    position == null -> item.title
-                    position < 0 -> "添加${item.title}"
-                    else -> "移除${item.title}"
-                }
-                MenuTile(item.title, action, { choose(item) }) {
-                    MenuIcon(item, catalog, TileSize)
-                    if (position != null && position >= 0) {
-                        Badge("${position + 1}", CouiTheme.colorScheme.accent, Modifier.align(Alignment.TopEnd))
-                    }
-                }
-            }
-        }
-        section("工具", if (foldable && !expanded) tools.take(7) else tools)
-        if (foldable) {
-            item(key = "menu:expand") {
-                val label = if (expanded) "收起" else "展开"
-                MenuTile(label, label, { expanded = !expanded }) {
-                    val colors = CouiTheme.colorScheme
-                    Box(Modifier.shortcutIcon(TileSize).background(colors.onSurface.copy(alpha = .07f)),
-                        contentAlignment = Alignment.Center) {
-                        Image(CouiIcons.Outlined.Next, null,
-                            Modifier.size(26.dp).rotate(if (expanded) -90f else 90f),
-                            colorFilter = ColorFilter.tint(colors.onSurface))
-                    }
-                }
-            }
-        }
-        section("应用", apps)
+    private fun choose(item: Zoom.Item) {
+        if (saving) return
+        val items = draft
         when {
-            catalog.failed -> menuHeading("无法读取应用")
-            catalog.apps == null -> menuHeading("正在读取应用…")
-            tools.isEmpty() && apps.isEmpty() -> menuHeading("没有匹配的工具或应用")
+            items == null -> finish(item.id)
+            items.any { it.id == item.id } -> updateDraft(items.filterNot { it.id == item.id })
+            items.size < Swipe.MAX -> updateDraft(items + item)
+            else -> Toast.makeText(context, "最多选择 ${Swipe.MAX} 项，请先移除一项", Toast.LENGTH_SHORT).show()
         }
     }
-}
 
-private fun LazyGridScope.menuHeading(label: String) {
-    item(span = { GridItemSpan(maxLineSpan) }) {
-        Text(text = label, kind = CouiTextKind.GroupTitle, color = CouiTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() })
-    }
-}
-
-@Composable
-private fun MenuTile(
-    label: String,
-    action: String,
-    onClick: () -> Unit,
-    icon: @Composable BoxScope.() -> Unit,
-) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .94f else 1f, tween(if (pressed) 65 else 110))
-    Column(
-        Modifier.fillMaxWidth().clickable(source, indication = null, role = Role.Button,
-            onClickLabel = action, onClick = onClick).padding(horizontal = 2.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(Modifier.size(56.dp, TileSize).graphicsLayer { scaleX = scale; scaleY = scale },
-            contentAlignment = Alignment.Center, content = icon)
-        BasicText(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = rememberCouiTextStyle(CouiTextKind.ItemSummary).copy(
-                color = CouiTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 16.sp,
-            ))
-    }
-}
-
-@Composable
-private fun MenuIcon(item: Zoom.Item, catalog: MenuCatalog, size: Dp) {
-    val cached = remember(catalog, item) { catalog.cached(item) }
-    val image = cached ?: produceState<ImageBitmap?>(null, catalog, item) {
-        value = catalog.icon(item)
-    }.value
-    if (image != null) {
-        Image(image, null, Modifier.shortcutIcon(size))
-    } else {
-        val colors = CouiTheme.colorScheme
-        Box(Modifier.shortcutIcon(size).background(colors.onSurface.copy(alpha = .06f)),
-            contentAlignment = Alignment.Center) {
-            Text(text = item.title.take(1), kind = CouiTextKind.ItemSummary, color = colors.onSurfaceVariant)
+    private fun updateDraft(items: List<Zoom.Item>?) {
+        draft = items
+        close.text = if (items == null) "关闭" else "取消"
+        edit.text = if (items == null) "编辑" else "完成"
+        edit.isEnabled = items?.isEmpty() != true
+        edit.alpha = if (edit.isEnabled) 1f else .4f
+        edit.setTextColor(if (items == null) style.text else style.accent)
+        settings.isVisible = items == null
+        count.isVisible = items != null
+        if (items != null) count.text = "轮盘 ${items.size}/${Swipe.MAX}"
+        for (i in 0 until selected.childCount) (selected.getChildAt(i) as? MenuTile)?.reset()
+        selected.removeAllViews()
+        selected.isVisible = items != null
+        if (items != null) repeat(Swipe.MAX) { index ->
+            val item = items.getOrNull(index)
+            val slot = if (item == null) text("+", 19f).apply {
+                setTextColor(style.secondary)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            } else MenuTile(context, style, true).apply {
+                bind(MenuRow.Entry(item), index, scope, cache, pinned) { choose(item) }
+            }
+            selected.addView(slot, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
         }
+        grid.select(items)
+        requestLayout()
+    }
+
+    fun dispose() {
+        scope.cancel()
+        hideKeyboard()
+        list.stopScroll()
+        list.adapter = null
     }
 }
 
-@Composable
-private fun Badge(label: String, background: Color, modifier: Modifier) {
-    Box(modifier.size(18.dp).background(background, CircleShape), contentAlignment = Alignment.Center) {
-        BasicText(label, style = rememberCouiTextStyle(CouiTextKind.ItemSummary).copy(
-            color = Color.White, fontSize = 11.sp, lineHeight = 13.sp,
-        ), maxLines = 1)
+@SuppressLint("ViewConstructor")
+private class Magnifier(context: Context, tint: Int) : View(context) {
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = tint
+        strokeWidth = 1.5f * resources.displayMetrics.density
+        strokeCap = Paint.Cap.ROUND
+        style = Paint.Style.STROKE
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val d = resources.displayMetrics.density
+        val x = width / 2f
+        val y = height / 2f
+        canvas.drawCircle(x, y - d, 6f * d, stroke)
+        canvas.drawLine(x + 4.3f * d, y + 3.3f * d, x + 10f * d, y + 9f * d, stroke)
     }
 }

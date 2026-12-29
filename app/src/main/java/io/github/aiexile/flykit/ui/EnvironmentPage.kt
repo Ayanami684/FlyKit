@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,8 +16,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import io.github.aiexile.flykit.BuildConfig
+import io.github.aiexile.flykit.DeviceInfo
 import io.github.aiexile.flykit.LogExport
 import io.github.aiexile.flykit.ScopeDiagnostics
+import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
@@ -24,41 +27,41 @@ import kotlinx.coroutines.launch
 internal fun EnvironmentPage() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val device by produceState<DeviceInfo?>(null) { value = DeviceInfo.read(context.contentResolver) }
     var collecting by remember { mutableStateOf(false) }
     var saved by rememberSaveable { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(true) }
     var report by remember { mutableStateOf<Bundle?>(null) }
     LaunchedEffect(attempt) {
+        Framework.refresh()
         checking = true
         report = ScopeDiagnostics.check(context.contentResolver)
         checking = false
     }
     val result = report
     Group(title = "运行环境") {
-        val framework = when {
+        val framework = Framework.description ?: when {
             checking -> "正在检测…"
             result == null -> "未获取到框架信息"
             else -> "${result.getString("framework")} · API ${result.getInt("api")}"
         }
         SettingRow("Xposed 框架", framework, first = true)
         Divider()
-        SettingRow("模块版本", "FlyKit ${BuildConfig.VERSION_NAME} · libxposed API 101")
+        SettingRow("模块版本", "FlyKit ${BuildConfig.VERSION_NAME} · libxposed API ${XposedService.API_102}")
         Divider()
-        SettingRow("侧滑手势作用域", "系统界面 · ${ScopeDiagnostics.HOST}")
+        ScopeRow("侧滑手势作用域", ModuleScope.Gesture)
         Divider()
-        SettingRow("小窗缩放作用域", "系统框架 · system", last = true)
+        ScopeRow("小窗缩放作用域", ModuleScope.Resize, last = true)
     }
     Group(title = "设备信息") {
-        SettingRow("当前设备", "${Build.MANUFACTURER} ${Build.MODEL}", first = true)
+        SettingRow("当前设备", device?.name ?: "正在读取…", first = true)
         Divider()
         SettingRow("系统版本", "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
         Divider()
         SettingRow("固件版本", Build.DISPLAY)
         Divider()
-        val processor = listOf(Build.SOC_MANUFACTURER, Build.SOC_MODEL)
-            .filterNot { it.isBlank() || it == Build.UNKNOWN }.joinToString(" ")
-        SettingRow("处理器", processor.ifEmpty { Build.HARDWARE }, last = true)
+        SettingRow("处理器", device?.processor ?: "正在读取…", last = true)
     }
     Group(title = "诊断") {
         val status = when {
@@ -91,5 +94,28 @@ internal fun EnvironmentPage() {
                 }
             }
         })
+    }
+}
+
+@Composable
+private fun ScopeRow(title: String, scope: ModuleScope, last: Boolean = false) {
+    val granted = Framework.granted?.contains(scope.target)
+    val status = when {
+        Framework.service == null -> "请先在 LSPosed 中启用 FlyKit"
+        Framework.pending == scope -> "请在 LSPosed 中确认申请"
+        Framework.readFailed -> "读取失败，点击重试"
+        granted == null -> "正在查询…"
+        granted -> "已授权，${scope.restart}"
+        Framework.pending != null -> "未授权，请先完成另一项申请"
+        Framework.failed == scope -> "未获授权，点击重新申请"
+        else -> "未授权，点击申请"
+    }
+    val summary = "${scope.label} · $status"
+    if (Framework.pending == null && (Framework.readFailed || granted == false)) {
+        FeatureLink(title, summary, last = last) {
+            if (Framework.readFailed) Framework.refresh() else Framework.requestScope(scope)
+        }
+    } else {
+        SettingRow(title, summary, last = last)
     }
 }

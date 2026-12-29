@@ -174,18 +174,27 @@ final class Zoom {
         return null;
     }
 
-    void saveShortcuts(Config snapshot, String[] ids) {
+    void saveShortcuts(Config snapshot, String[] ids, java.util.function.Consumer<Config> complete) {
         worker.post(() -> {
+            Config saved = null;
             try {
-                if (!unlocked() || currentUserId()!=0) return;
+                if (snapshot != config || !unlocked() || currentUserId()!=0) return;
                 Bundle args = new Bundle();
                 args.putStringArray("items", ids);
+                args.putBoolean(ConfigProvider.RELOAD_BY_CALLER, true);
                 Bundle reply = context.getContentResolver().call(ConfigProvider.URI,
                         ConfigProvider.SAVE, snapshot.stored(), args);
-                if (reply == null || !reply.getBoolean("saved")) note("轮盘已更改，请重新打开菜单编辑");
+                if (reply == null || !reply.getBoolean("saved")) {
+                    note("轮盘已更改，请重新打开菜单编辑");
+                    return;
+                }
+                loadConfig();
+                saved = config;
             } catch (Exception e) {
                 Log.w(TAG, "Cannot update shortcuts", e);
                 note("轮盘保存失败，请重试");
+            } finally {
+                complete.accept(saved);
             }
         });
     }

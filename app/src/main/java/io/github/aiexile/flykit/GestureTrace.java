@@ -9,32 +9,27 @@ final class GestureTrace {
     // Leave ample headroom in a Binder reply, even when encoded as UTF-16.
     private static final int LIMIT = 96 * 1024;
     private static final ArrayDeque<String> lines = new ArrayDeque<>();
-    private record ShellEvent(long uptime, String line) {}
-    private static final ArrayDeque<ShellEvent> pending = new ArrayDeque<>();
-    private static long until;
-    private static int chars, dropped;
+    // Ordinary Home swipes need a history even when there is no corner DOWN.
+    // Keep these fixed-label events from evicting detailed corner samples.
+    private static final ArrayDeque<String> navigation = new ArrayDeque<>();
+    private static int chars, dropped, navigationDropped;
     static volatile int recentsHooks;
     final long down;
 
     GestureTrace(long down) {
         this.down = down;
-        synchronized (GestureTrace.class) {
-            until = down + 2500;
-            for (ShellEvent event : pending) if (event.uptime() >= down-100) add(event.line());
-            pending.clear();
-        }
     }
 
-    static synchronized void recents(String event) {
-        // Shell can start before DOWN reaches us. Never attribute it to the
-        // preceding gesture. The exporter only includes nearby transitions.
-        String line = System.currentTimeMillis() + " shell recents " + event;
-        long now = SystemClock.uptimeMillis();
-        if (now <= until) add(line);
-        else {
-            if (pending.size() >= 8) pending.removeFirst();
-            pending.addLast(new ShellEvent(now,line));
+    static void recents(String event) {
+        navigation("shell recents " + event);
+    }
+
+    static synchronized void navigation(String event) {
+        if (navigation.size() >= 512) {
+            navigation.removeFirst();
+            navigationDropped++;
         }
+        navigation.addLast(System.currentTimeMillis() + " " + event);
     }
 
     void mark(String message) {
@@ -52,14 +47,17 @@ final class GestureTrace {
     }
 
     static String snapshot() {
-        String[] copy;
-        int discarded;
+        String[] copy, markers;
+        int discarded, discardedMarkers;
         synchronized (GestureTrace.class) {
             copy = lines.toArray(new String[0]);
+            markers = navigation.toArray(new String[0]);
             discarded = dropped;
+            discardedMarkers = navigationDropped;
         }
-        return "recentsHooks=" + recentsHooks + " droppedLines=" + discarded + "\n"
-                + String.join("\n", copy);
+        return "recentsHooks=" + recentsHooks + " droppedLines=" + discarded
+                + " navigationDropped=" + discardedMarkers + "\n"
+                + String.join("\n", copy) + "\n" + String.join("\n", markers);
     }
 
     void motion(MotionEvent e) {

@@ -13,6 +13,7 @@ public final class ConfigProvider extends ContentProvider {
     static final Uri PROBE = Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".settings/probe");
     static final String REPORT = "reportScope";
     static final String SAVE = "saveShortcuts";
+    static final String RELOAD_BY_CALLER = "reloadByCaller";
     static final String STORE = "selection";
     @Override public boolean onCreate() { return true; }
 
@@ -20,13 +21,14 @@ public final class ConfigProvider extends ContentProvider {
         getContext().enforceCallingPermission("android.permission.INTERNAL_SYSTEM_WINDOW", "SystemUI only");
         if (!Zoom.HOST.equals(getCallingPackage()) || token == null || extras == null)
             throw new SecurityException("SystemUI only");
-        if (SAVE.equals(method)) return saveShortcuts(token, extras.getStringArray("items"));
+        if (SAVE.equals(method)) return saveShortcuts(token, extras.getStringArray("items"),
+                extras.getBoolean(RELOAD_BY_CALLER));
         if (!REPORT.equals(method)) throw new IllegalArgumentException("Unknown FlyKit request");
         ScopeDiagnostics.report(token, extras);
         return Bundle.EMPTY;
     }
 
-    private Bundle saveShortcuts(String previous, String[] items) {
+    private Bundle saveShortcuts(String previous, String[] items, boolean reloadByCaller) {
         if (items == null || items.length == 0 || items.length > Swipe.MAX) return Bundle.EMPTY;
         var unique = new HashSet<String>();
         for (String id : items) {
@@ -42,7 +44,9 @@ public final class ConfigProvider extends ContentProvider {
                 return Bundle.EMPTY;
             store.edit().putString("apps", String.join(",", items)).apply();
         }
-        context.getContentResolver().notifyChange(URI, null, 0);
+        // Older SystemUI processes rely on this notification. Current menus reload
+        // inline to avoid being dismissed by the observer for external changes.
+        if (!reloadByCaller) context.getContentResolver().notifyChange(URI, null, 0);
         Bundle reply = new Bundle();
         reply.putBoolean("saved", true);
         return reply;
