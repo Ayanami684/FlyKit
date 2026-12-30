@@ -61,6 +61,17 @@ public final class SwipeCheck {
             check(!c.canShow(x0+sign*30,796) && c.canShow(x0+sign*31,796), "direction at reveal");
             check(!c.traveled(x0+sign*30,796) && c.traveled(x0+sign*31,796), "50dp slop");
             check(!c.retreated(x0+sign*31,796) && c.retreated(x0,836), "short release and return");
+            float nearEdge = left ? 38 : 362;
+            Swipe rounded = Swipe.begin(nearEdge,802,400,840,side,Swipe.MAX_CORNER);
+            check(rounded.canShow(nearEdge+sign*38,764), "reveal from a large rounded corner");
+            check(!rounded.retreated(nearEdge+sign*34,768), "jitter after reveal");
+            check(rounded.retreated(nearEdge+sign*12,790), "return to starting finger position");
+            check(rounded.retreated(x0,836), "return to physical corner");
+            check(!rounded.retreated(400-x0,836), "opposite corner does not cancel");
+            check(!c.canReopen(x0+sign*37,799), "no reopening beside the corner boundary");
+            check(c.canReopen(x0+sign*41,795), "repeat after clearing the physical corner");
+            check(!rounded.canReopen(nearEdge+sign*24,778), "no reopening beside the initial touch");
+            check(rounded.canReopen(nearEdge+sign*31,771), "repeat from a rounded corner");
             for (int d=14; d<=200; d++) {
                 check(c.straight(x0+sign*d,835) && !c.diagonal(x0+sign*d,835),"back");
                 check(c.straight(x0+sign,836-d) && !c.diagonal(x0+sign,836-d),"home");

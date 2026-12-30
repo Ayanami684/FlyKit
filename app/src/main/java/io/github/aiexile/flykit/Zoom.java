@@ -51,7 +51,8 @@ final class Zoom {
     }
 
     record Entry(String pkg, String title, Bitmap icon) {}
-    record Config(int side, List<Entry> apps, Set<String> excluded, boolean portraitOnly, String stored) {}
+    record Config(int side, List<Entry> apps, Set<String> excluded, boolean portraitOnly,
+                  boolean closeOnRelease, WheelStyle wheelStyle, String stored) {}
     volatile Config config;
     volatile MenuCache menuCache = new MenuCache(this);
     volatile long lastLoad;
@@ -70,10 +71,13 @@ final class Zoom {
             if (side < 0 || side > 2) { config=null; return; }
             int blockedColumn=rows.getColumnIndex("excluded");
             int orientation=rows.getColumnIndex("portraitOnly");
+            int release=rows.getColumnIndex("closeOnRelease");
+            int style=rows.getColumnIndex(WheelStyle.KEY);
             Set<String> blocked=new HashSet<>();
             if (blockedColumn>=0) Collections.addAll(blocked,rows.getString(blockedColumn).split(","));
             blocked.remove("");
             boolean portraitOnly=orientation>=0 && rows.getInt(orientation)!=0;
+            boolean closeOnRelease=release>=0 && rows.getInt(release)!=0;
             PackageManager pm = context.getPackageManager();
             List<Entry> apps = new ArrayList<>();
             int size = Math.min(192, Math.round(46 * context.getResources().getDisplayMetrics().density));
@@ -101,7 +105,8 @@ final class Zoom {
                     if (more != null) apps.add(new Entry(BuildConfig.APPLICATION_ID,"更多",more));
                 } catch (Exception missing) { Log.w(TAG,"More icon unavailable",missing); }
             }
-            config = apps.isEmpty() ? null : new Config(side, List.copyOf(apps),Set.copyOf(blocked),portraitOnly,stored);
+            config = apps.isEmpty() ? null : new Config(side, List.copyOf(apps), Set.copyOf(blocked),
+                    portraitOnly, closeOnRelease, WheelStyle.read(style < 0 ? null : rows.getString(style)), stored);
         } catch (Throwable error) { config=null; Log.w(TAG, "Configuration unavailable", error); }
         finally {
             if (config == null) menuCache = new MenuCache(this);

@@ -1,5 +1,6 @@
 package io.github.aiexile.flykit
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -16,11 +17,13 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import android.view.WindowInsets
 import androidx.core.view.isVisible
+import androidx.core.view.doOnPreDraw
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.GridLayoutManager
 import kotlinx.coroutines.MainScope
@@ -35,7 +38,7 @@ internal class MoreMenuContent(
     private val finish: (String?) -> Unit,
 ) : FrameLayout(context) {
     private val scope = MainScope()
-    private val style = MenuStyle(context)
+    private val style = MenuStyle(context, snapshot.wheelStyle)
     private val cache = zoom.menuCache
     private val slots get() = snapshot.apps.filterNot { it.pkg == BuildConfig.APPLICATION_ID }
     private val pinned = slots.associate { it.pkg to it.icon }
@@ -70,6 +73,15 @@ internal class MoreMenuContent(
     private val grid = MenuGrid(style, scope, cache, pinned, ::choose, ::toggleFolder)
     private val list = grid.createView(context)
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val sourceIcon = if (style.fluid) snapshot.apps.lastOrNull { it.pkg == BuildConfig.APPLICATION_ID }
+        ?.let { entry ->
+            ImageView(context).apply {
+                setImageBitmap(entry.icon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                alpha = 0f
+            }
+        } else null
 
     init {
         isFocusableInTouchMode = true
@@ -91,6 +103,7 @@ internal class MoreMenuContent(
         search.addView(clear, LinearLayout.LayoutParams(context.dp(40), MATCH_PARENT))
         column.addView(search, row(40, 10))
         column.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = context.dp(4) })
+        sourceIcon?.let { addView(it, MATCH_PARENT, MATCH_PARENT) }
         addView(column, MATCH_PARENT, MATCH_PARENT)
         if (cache.page != null) filter() else {
             grid.submit(listOf(MenuRow.Heading("正在读取应用…")))
@@ -135,6 +148,22 @@ internal class MoreMenuContent(
         val inset = if (compact) 4 else 18
         column.setPadding(0, context.dp(inset), 0, 0)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    // These properties belong to the window transition. Edit and folder
+    // animations keep ownership of the individual rows' translations.
+    fun reveal(expansion: Float) {
+        fun phase(start: Float, end: Float): Float {
+            val t = ((expansion - start) / (end - start)).coerceIn(0f, 1f)
+            return t * t * (3 - 2 * t)
+        }
+        val top = phase(.12f, .66f)
+        val content = phase(.24f, .94f)
+        sourceIcon?.alpha = 1 - phase(.035f, .23f)
+        column.alpha = top
+        column.translationY = context.dp(15) * (1 - top)
+        list.scaleX = .93f + .07f * content
+        list.scaleY = list.scaleX
     }
 
     private fun toggleFolder() {
@@ -238,6 +267,10 @@ internal class MoreMenuContent(
     }
 
     private fun updateDraft(items: List<Zoom.Item>?) {
+        if ((draft == null) != (items == null) && style.fluid && isLaidOut && isAttachedToWindow &&
+            ValueAnimator.areAnimatorsEnabled()) {
+            animateEdit(items != null)
+        }
         draft = items
         close.text = if (items == null) "关闭" else "取消"
         edit.text = if (items == null) "编辑" else "完成"
@@ -262,6 +295,27 @@ internal class MoreMenuContent(
         }
         grid.select(items)
         requestLayout()
+    }
+
+    // Lay out the new rows once. Carry the current visual position across a rapid reversal.
+    private fun animateEdit(entering: Boolean) {
+        val beforeSearch = search.y
+        val beforeList = list.y
+        val title = if (entering) count else settings
+        doOnPreDraw {
+            if ((draft != null) != entering) return@doOnPreDraw
+            fun settle(view: View, offset: Float, alpha: Float = 1f) {
+                view.animate().cancel()
+                view.translationY = offset
+                view.alpha = alpha
+                view.animate().translationY(0f).alpha(1f).setInterpolator(style.settle)
+                    .setDuration(if (entering) 245 else 195).start()
+            }
+            settle(search, beforeSearch - search.top)
+            settle(list, beforeList - list.top)
+            settle(title, context.dp(4).toFloat(), 0f)
+            if (entering && selected.isVisible) settle(selected, -context.dp(9).toFloat(), 0f)
+        }
     }
 
     fun dispose() {

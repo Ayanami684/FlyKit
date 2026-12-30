@@ -54,7 +54,7 @@ internal data class AppEntry(val packageName: String, val label: String, val ico
     val isTool = SidebarTool.find(packageName) != null
 }
 
-private enum class Panel { Exclusions, Help, Restart }
+private enum class Panel { Exclusions, Help, Restart, Motion }
 
 @Composable
 internal fun EdgeScreen(
@@ -129,6 +129,20 @@ internal fun EdgeScreen(
                             ) { open(DetailPage.Shortcuts) }
                             Divider()
                             FeatureLink(
+                                title = "动效风格",
+                                summary = settings.wheelStyle.label,
+                                icon = ImageVector.vectorResource(R.drawable.ic_wheel_motion),
+                            ) { panel = Panel.Motion }
+                            Divider()
+                            FeatureSwitch(
+                                title = "松手关闭轮盘",
+                                summary = "未选中图标时，松手即收起",
+                                icon = ImageVector.vectorResource(R.drawable.ic_wheel_close),
+                                checked = settings.closeOnRelease,
+                                onChange = { save(settings.copy(closeOnRelease = it)) },
+                            )
+                            Divider()
+                            FeatureLink(
                                 title = "停用名单",
                                 summary = when {
                                     loadFailed -> "无法读取应用，轻触重试"
@@ -170,6 +184,10 @@ internal fun EdgeScreen(
                     settings = { EnvironmentPage() },
                 )
                 when (panel) {
+                    Panel.Motion -> WheelStyleDialog(settings, launchable, dismiss) { style ->
+                        save(settings.copy(wheelStyle = style))
+                        dismiss()
+                    }
                     Panel.Restart -> CouiAlertDialog(
                         visible = true, title = "重启作用域",
                         message = "仅重启系统界面（SystemUI），状态栏和导航栏会短暂消失。此操作需要 Root 授权。",
@@ -178,7 +196,7 @@ internal fun EdgeScreen(
                     )
                     Panel.Help -> CouiAlertDialog(
                         visible = true, title = "使用说明",
-                        message = "在 LSPosed 中启用模块，进入 FlyKit「设置」申请「侧滑手势与小窗关闭作用域」，授权后重启系统界面。\n\n在「系统小窗」中可选择单击或双击小窗外部关闭。单击关闭时会拦截小窗外的触摸。双击关闭时，单击和滑动可操作下层应用，双击的第一下也会传给下层。\n\n要使用长按迷你窗或禁用小窗左右边缘缩放，还需申请迷你窗与小窗缩放作用域，授权后软重启 Android。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n在应用内从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n在桌面、最近任务、系统通话界面、分屏、游戏模式和游戏应用中，手势自动停用。展开通知栏或控制中心时也会停用。小窗和工具支持情况由系统决定。",
+                        message = "在 LSPosed 中启用模块，进入 FlyKit「设置」申请「侧滑手势与小窗关闭作用域」，授权后重启系统界面。\n\n在「系统小窗」中可选择单击或双击小窗外部关闭。单击关闭时会拦截小窗外的触摸。双击关闭时，单击和滑动可操作下层应用，双击的第一下也会传给下层。\n\n要使用长按迷你窗或禁用小窗左右边缘缩放，还需申请迷你窗与小窗缩放作用域，授权后软重启 Android。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n在应用内从下角向内斜滑，滑到图标上松手即可选中。滑回原来的屏幕角可直接收起轮盘。默认也可以先松手再点选，开启「松手关闭轮盘」后，在空白处松手就会收起。\n\n点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n在桌面、最近任务、系统通话界面、分屏、游戏模式和游戏应用中，手势自动停用。展开通知栏或控制中心时也会停用。小窗和工具支持情况由系统决定。",
                         confirmText = "知道了", onConfirm = dismiss, onDismiss = dismiss,
                     )
                     Panel.Exclusions -> ExclusionPicker(

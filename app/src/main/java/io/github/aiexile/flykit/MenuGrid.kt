@@ -37,7 +37,10 @@ private const val COLUMNS = 4
 private const val FOLDED_CELLS = 2 * COLUMNS
 private const val TILE_HEIGHT = 78
 
-internal class MenuStyle(context: Context) {
+internal class MenuStyle(context: Context, wheelStyle: WheelStyle) {
+    val fluid = wheelStyle == WheelStyle.FLUID
+    val settle = PathInterpolator(.22f, .8f, .27f, 1f)
+    val release = PathInterpolator(.22f, .95f, .34f, 1.22f)
     val dark = context.resources.configuration.isNightModeActive
     val text = if (dark) 0xfff4f5f7.toInt() else 0xff191b20.toInt()
     val secondary = if (dark) 0xffc8c9ce.toInt() else 0xff60636a.toInt()
@@ -150,6 +153,12 @@ internal class MenuTile(context: Context, private val style: MenuStyle, private 
     override fun setPressed(pressed: Boolean) {
         if (pressed == isPressed) return
         super.setPressed(pressed)
+        if (style.fluid) {
+            val scale = if (pressed) .91f else 1f
+            animate().scaleX(scale).scaleY(scale).setDuration(if (pressed) 85 else 210)
+                .setInterpolator(if (pressed) style.settle else style.release).start()
+            return
+        }
         val scale = if (pressed) .94f else 1f
         animate().scaleX(scale).scaleY(scale).setDuration(if (pressed) 60 else 105).start()
     }
@@ -275,7 +284,7 @@ internal class MenuGrid(
                 } else {
                     val row = (position - FOLDED_CELLS - 1) / COLUMNS
                     val reveal = (progress * extraRows - row).coerceIn(0f, 1f)
-                    child.alpha = reveal
+                    child.alpha = if (style.fluid) reveal * reveal * (3 - 2 * reveal) else reveal
                     child.translationY = if (position == collapsePosition) 0f else (reveal - 1f) * height * .2f
                     // Keep the moving app heading clear of the incoming tool labels.
                     if (reveal < 1f) {
@@ -288,7 +297,7 @@ internal class MenuGrid(
         val motion = if (expand) ValueAnimator.ofFloat(0f, 1f) else ValueAnimator.ofFloat(1f, 0f)
         folderMotion = motion
         motion.duration = if (expand) 300 else 230
-        motion.interpolator = PathInterpolator(.24f, .1f, .24f, 1f)
+        motion.interpolator = if (style.fluid) style.settle else PathInterpolator(.24f, .1f, .24f, 1f)
         motion.addUpdateListener { frame(it.animatedValue as Float) }
         // The first update may precede RecyclerView binding the expanded rows.
         list.doOnPreDraw { if (folderMotion === motion) frame(motion.animatedValue as Float) }

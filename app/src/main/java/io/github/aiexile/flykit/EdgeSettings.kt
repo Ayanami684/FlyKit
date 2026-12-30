@@ -8,6 +8,8 @@ internal data class EdgeSettings(
     val enabled: Boolean = false,
     val side: Int = Swipe.BOTH,
     val portraitOnly: Boolean = false,
+    val closeOnRelease: Boolean = false,
+    val wheelStyle: WheelStyle = WheelStyle.DEFAULT,
     val apps: List<String> = emptyList(),
     val excluded: List<String> = emptyList(),
 ) {
@@ -21,6 +23,8 @@ internal data class EdgeSettings(
             putBoolean("enabled", enabled)
             putInt("side", side)
             putBoolean("portraitOnly", portraitOnly)
+            putBoolean("closeOnRelease", closeOnRelease)
+            putString(WheelStyle.KEY, wheelStyle.name)
             putString("apps", apps.joinToString(","))
             putString("excluded", excluded.joinToString(","))
             remove("delay")
@@ -41,6 +45,8 @@ internal data class EdgeSettings(
                 enabled = store.getBoolean("enabled", false) && apps.isNotEmpty(),
                 side = store.getInt("side", Swipe.BOTH).takeIf { it in Swipe.BOTH..Swipe.RIGHT } ?: Swipe.BOTH,
                 portraitOnly = store.getBoolean("portraitOnly", false),
+                closeOnRelease = store.getBoolean("closeOnRelease", false),
+                wheelStyle = WheelStyle.read(store.getString(WheelStyle.KEY, null)),
                 apps = apps,
                 excluded = packages("excluded"),
             )

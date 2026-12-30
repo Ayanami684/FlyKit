@@ -63,10 +63,13 @@ public final class ConfigProvider extends ContentProvider {
         if (!URI.equals(uri) || !"com.android.systemui".equals(getCallingPackage()))
             throw new SecurityException("SystemUI only");
         SharedPreferences p = getContext().getSharedPreferences(STORE, Context.MODE_PRIVATE);
-        MatrixCursor result = new MatrixCursor(new String[]{"side", "delay", "apps", "excluded", "portraitOnly"});
+        MatrixCursor result = new MatrixCursor(new String[]{"side", "delay", "apps", "excluded",
+                "portraitOnly", "closeOnRelease", WheelStyle.KEY});
         if (p.getBoolean("enabled", false)) {
             result.addRow(new Object[]{p.getInt("side", 0), 260, p.getString("apps", ""),
-                    p.getString("excluded",""), p.getBoolean("portraitOnly",false) ? 1 : 0});
+                    p.getString("excluded",""), p.getBoolean("portraitOnly",false) ? 1 : 0,
+                    p.getBoolean("closeOnRelease",false) ? 1 : 0,
+                    p.getString(WheelStyle.KEY, WheelStyle.DEFAULT.name())});
         }
         return result;
     }

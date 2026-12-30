@@ -1,31 +1,37 @@
 package io.github.aiexile.flykit;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.*;
 import android.os.SystemClock;
 import android.view.*;
-import android.view.animation.PathInterpolator;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
-import java.util.List;
+import java.util.ArrayList;
 
 /** Flyme arc. Touch is enabled only for a second selection after an empty release. */
 @android.annotation.SuppressLint("ViewConstructor")
 final class StripView extends View {
     static final int PANEL = 2024;
     private final WindowManager wm;
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final List<Zoom.Entry> apps;
+    private final WheelRenderer renderer;
+    private final boolean fluid, closeOnRelease;
+    private final Swipe swipe;
     private final Swipe.Arc arc;
     private final GestureTrace trace;
     private long lastDraw;
     private int frames;
     private final float density, slop;
-    private final RectF bounds;
-    private final Path clip = new Path();
-    private final float[] progress, from;
-    private final long[] changed;
-    private long start, end;
+    private final float durationScale = ValueAnimator.areAnimatorsEnabled() ? ValueAnimator.getDurationScale() : 0;
+    private long start, lastSample;
+    private ValueAnimator retraction;
+    private int menuIndex;
+    private float classicExitAt = Float.POSITIVE_INFINITY;
+    private boolean frozen, exiting;
+    private final Runnable removeWheel = this::close;
+    private Runnable afterClose;
     private boolean closed;
     private java.util.function.IntConsumer tapListener;
     private int tapStart=-1;
@@ -33,29 +39,19 @@ final class StripView extends View {
     private final OnBackInvokedCallback back=this::cancelTap;
     int selected = -1;
 
-    private static PathInterpolator curve(float a,float b,float c,float d) { return new PathInterpolator(a,b,c,d); }
-    private static final PathInterpolator FADE=curve(.33f,0,.67f,1), PRESS=curve(.33f,0,.66f,1);
-    private static final PathInterpolator[] IN = {
-        curve(.24f,.17f,.53f,.82f),curve(.24f,.74f,.53f,.92f),curve(.24f,.55f,.53f,.8f),
-        curve(.19f,-7.6f,.48f,1),curve(.19f,.31f,.48f,1),curve(.19f,1.23f,.67f,1)
-    };
-    private static final PathInterpolator[] OUT = {
-        curve(.17f,0,.53f,-6.56f),curve(.17f,0,.53f,.7f),curve(.33f,0,.53f,-.22f),
-        curve(.19f,-.06f,.32f,1),curve(.19f,0,.32f,1),curve(.19f,.06f,.32f,1)
-    };
-
     StripView(Context window, Zoom.Config config, Swipe swipe, float x, float y, float density, GestureTrace trace) {
         super(window);
+        this.swipe = swipe;
         this.trace = trace;
         this.density = density;
         slop = ViewConfiguration.get(window).getScaledTouchSlop()/density;
         wm = window.getSystemService(WindowManager.class);
-        apps = config.apps();
-        arc = new Swipe.Arc(swipe,apps.size());
-        progress = new float[arc.count]; from = new float[arc.count]; changed = new long[arc.count];
-        float r=arc.iconRadius;
-        bounds=new RectF(-r,-r,r,r);
-        clip.addCircle(0,0,r,Path.Direction.CW);
+        fluid = config.wheelStyle() == WheelStyle.FLUID;
+        closeOnRelease = config.closeOnRelease();
+        arc = new Swipe.Arc(swipe, config.apps().size());
+        var images = new ArrayList<Bitmap>(arc.count);
+        for (Zoom.Entry entry : config.apps()) images.add(entry.icon());
+        renderer = new WheelRenderer(arc, config.wheelStyle(), images, density, x, y);
         update(x, y);
     }
 
@@ -81,25 +77,33 @@ final class StripView extends View {
     }
 
     void close() {
+        if (closed) return;
+        closed=true;
+        if (retraction!=null) retraction.cancel();
+        removeCallbacks(removeWheel);
         releaseTap();
-        if (!closed && getParent()!=null) {
-            closed=true;
+        if (getParent()!=null) {
             trace.mark("wheel remove frames=" + frames);
             try { wm.removeViewImmediate(this); }
             catch (RuntimeException error) { android.util.Log.w(Zoom.TAG,"Panel close",error); }
         }
+        if (afterClose!=null) afterClose.run();
     }
 
     // During the original drag SystemUI must never take keyboard focus. The
     // second-tap popup owns Back only until a selection, dismissal or timeout.
-    void waitForTap(java.util.function.IntConsumer callback) {
+    boolean waitForTap(java.util.function.IntConsumer callback) {
+        if (selected>=0 || closeOnRelease || renderer.folded()) return false;
         tapListener=callback;
+        renderer.rest(elapsed(SystemClock.uptimeMillis()));
+        invalidate();
         WindowManager.LayoutParams lp=(WindowManager.LayoutParams)getLayoutParams();
         lp.flags &= ~(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         lp.flags |= WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
         wm.updateViewLayout(this,lp);
         dispatcher=findOnBackInvokedDispatcher();
         if (dispatcher!=null) dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY,back);
+        return true;
     }
 
     private void cancelTap() {
@@ -157,95 +161,155 @@ final class StripView extends View {
         }
     }
 
-    void releaseForMenu() {
+    MenuAnchor releaseForMenu(int index) {
         stopInput(true);
-        // A stalled SystemUI main thread must never leave the wheel on screen.
-        postDelayed(this::close,250);
+        // Hold the last rendered position and size until the dialog commits its first frame.
+        frozen = true;
+        menuIndex = index;
+        int[] location = new int[2];
+        getLocationOnScreen(location);
+        postDelayed(removeWheel, 250);
+        return renderer.anchor(index, location[0], location[1]);
     }
 
-    void closeForMenu(boolean fade) {
+    void closeForMenu(boolean animate) {
         if (closed) return;
-        if (!fade || !isAttachedToWindow()) { close(); return; }
-        animate().alpha(0f).setDuration(110).withEndAction(this::close).start();
+        if (!animate || !isAttachedToWindow() || !ValueAnimator.areAnimatorsEnabled()) { close(); return; }
+        if (fluid) dismiss(FluidMotion.Exit.MENU,menuIndex,null);
+        else animate().alpha(0f).setDuration(110).withEndAction(removeWheel).start();
     }
 
     void dismiss() {
-        trace.mark("wheel dismiss");
-        stopInput(false);
-        long now = SystemClock.uptimeMillis();
-        end = Math.max(now,start+380);
-        if (selected >= 0) mark(selected,now);
-        postInvalidateOnAnimation();
-        postDelayed(this::close,Math.max(0,end-now)+220);
+        dismiss(null);
     }
 
-    private void mark(int i,long time) {
-        if (i<0) return;
-        from[i]=progress[i]; changed[i]=time;
+    void dismiss(Runnable afterClose) {
+        dismiss(FluidMotion.Exit.CANCEL,-1,afterClose);
     }
+
+    void dismiss(FluidMotion.Exit reason, int index, Runnable afterClose) {
+        if (closed || exiting) return;
+        exiting=true;
+        trace.mark("wheel dismiss");
+        stopInput(false);
+        this.afterClose=afterClose;
+        if (!isAttachedToWindow() || !isLaidOut() || !ValueAnimator.areAnimatorsEnabled()) {
+            close();
+            return;
+        }
+        removeCallbacks(removeWheel);
+        if (!fluid) {
+            // The Flyme exit follows the complete two-part spin. Capture tools used
+            // immediate removal in this mode and must not wait for the full spin.
+            if (afterClose != null) { close(); return; }
+            float time = elapsed(SystemClock.uptimeMillis());
+            renderer.rest(time);
+            classicExitAt = Math.max(time, WheelRenderer.CLASSIC_IN);
+            postInvalidateOnAnimation();
+            postDelayed(removeWheel, Math.round((classicExitAt - time + WheelRenderer.CLASSIC_OUT)*durationScale) + 20);
+            return;
+        }
+        // A held return is already moving toward the corner. Let that same
+        // spring finish instead of restarting the exit on finger-up.
+        if (renderer.folded()) {
+            postDelayed(removeWheel, Math.round(FluidMotion.Exit.RETREAT.duration*durationScale) + 50);
+            invalidate();
+            return;
+        }
+        // Stop the entrance clock. A single animator carries every slot from
+        // the last displayed frame, including partially revealed icons.
+        frozen = true;
+        renderer.beginExit(reason,index);
+        postDelayed(removeWheel, Math.round(reason.duration*durationScale) + 100);
+        retraction = ValueAnimator.ofFloat(0,1).setDuration(reason.duration);
+        retraction.setInterpolator(null);
+        retraction.addUpdateListener(animation -> {
+            float t = animation.getAnimatedFraction();
+            renderer.retract(t);
+            setAlpha(1-WheelRenderer.FADE.getInterpolation(t));
+            invalidate();
+        });
+        retraction.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                retraction = null;
+                close();
+            }
+        });
+        retraction.start();
+    }
+
+    // The renderer applies the fade to the scrim, shadows and icons itself.
+    // Avoid allocating a full-screen compositing layer during dismissal.
+    @Override protected boolean onSetAlpha(int alpha) {
+        return fluid || super.onSetAlpha(alpha);
+    }
+
+    private float elapsed(long now) {
+        return start == 0 || durationScale == 0 ? 0 : Math.max(0,now-start)/durationScale;
+    }
+
     void update(float x, float y) {
+        update(x,y,SystemClock.uptimeMillis());
+    }
+
+    // Process the actual order of samples. A single batched MOVE can cross
+    // both thresholds. A lifted finger cannot reopen a canceled gesture.
+    boolean trackCorner(MotionEvent event, java.util.function.BooleanSupplier allowed) {
+        if (!fluid) return false;
+        boolean changed = false;
+        int n = event.getHistorySize();
+        for (int i=0; i<=n; i++) {
+            float x = (i<n ? event.getHistoricalX(i) : event.getX())/density;
+            float y = (i<n ? event.getHistoricalY(i) : event.getY())/density;
+            boolean opening = renderer.folded();
+            if (opening) {
+                if ((i==n && event.getActionMasked()==MotionEvent.ACTION_UP)
+                        || !swipe.canReopen(x,y) || !allowed.getAsBoolean()) continue;
+            } else if (!swipe.retreated(x,y)) continue;
+            long sample = i<n ? event.getHistoricalEventTime(i) : event.getEventTime();
+            lastSample = Math.max(Math.max(lastSample,lastDraw),sample);
+            if (opening) {
+                renderer.reopen(x,y,elapsed(lastSample));
+                trace.mark("wheel reopened");
+            } else {
+                selected = -1;
+                renderer.fold(elapsed(lastSample));
+                trace.mark("wheel folded");
+            }
+            changed = true;
+        }
+        if (changed) invalidate();
+        return changed;
+    }
+
+    void update(float x, float y, long eventTime) {
+        if (renderer.folded()) return;
         int next = arc.index(x,y,slop);
-        if (next==selected) return;
-        long now=SystemClock.uptimeMillis();
-        mark(selected,now); mark(next,now);
-        selected=next;
-        if (next>=0 && isAttachedToWindow()) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        invalidate();
+        if (next != selected) {
+            selected = next;
+            if (next >= 0 && isAttachedToWindow()) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
+        lastSample = fluid ? Math.max(Math.max(lastSample,lastDraw),eventTime) : SystemClock.uptimeMillis();
+        if (renderer.point(x,y,next,elapsed(lastSample))) invalidate();
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        long now=SystemClock.uptimeMillis();
+        // Drawing time follows vsync. Do not sample a spring before the input
+        // batch which retargeted it, including on high-refresh displays.
+        long now = fluid ? Math.max(lastSample,android.view.animation.AnimationUtils.currentAnimationTimeMillis())
+                : SystemClock.uptimeMillis();
         if (++frames == 1) {
             trace.mark("wheel draw first hw=" + canvas.isHardwareAccelerated());
             if (canvas.isHardwareAccelerated())
                 getViewTreeObserver().registerFrameCommitCallback(() -> trace.mark("wheel first frame committed"));
-        } else if (frames<=4 || (now-lastDraw>24 && (now-start<400 || end>0 && lastDraw>=end))) {
+        } else if (frames<=4 || (now-lastDraw>24 && (now-start<400 || exiting))) {
             trace.mark("wheel draw frame=" + frames + " gapMs=" + (now-lastDraw));
         }
         lastDraw=now;
-        boolean exit=end>0 && now>=end;
-        float elapsed=now-(exit?end:start);
-        boolean first=elapsed<(exit?100:130);
-        float t=Math.min(1,exit?(first?elapsed/100:(elapsed-100)/100):(first?elapsed/130:(elapsed-130)/250));
-        PathInterpolator[] path=exit?OUT:IN;
-        int k=first?0:3;
-        float rot=path[k].getInterpolation(t), size=path[k+1].getInterpolation(t), move=path[k+2].getInterpolation(t);
-        float alpha=exit?(first?1-FADE.getInterpolation(t):0):(first?FADE.getInterpolation(t):1);
-        float degrees=exit?(first?5*rot:5-275*rot):(first?-270+275*rot:5-5*rot);
-        float scale=exit?(first?1+.05f*size:1.05f-.25f*size):(first?.8f+.25f*size:1.05f-.05f*size);
-        float reach=exit?(first?1:1-move):(first?move:1);
-        float offset=first?move:1-move;
-        float shift=(arc.left?18:-18)*offset/density;
-        float x0=arc.left?0:arc.width;
-        boolean redraw=elapsed<(exit?200:380) || (end>0 && !exit);
-        // Preserve contrast for the translucent white ring on bright ColorOS surfaces.
-        canvas.drawColor(Color.argb(Math.round(alpha*62),0,0,0));
+        boolean redraw = !frozen && renderer.frame(durationScale == 0 ? 1000 : elapsed(now), classicExitAt);
         canvas.scale(density,density);
-        for(int i=0;i<arc.count;i++) {
-            boolean pressed=selected==i && end==0;
-            float f=Math.min(1,(now-changed[i])/130f);
-            progress[i]=from[i]+((pressed?1:0)-from[i])*PRESS.getInterpolation(f);
-            redraw |= f<1;
-            canvas.save();
-            canvas.translate(x0+(arc.x(i)-x0)*reach+shift,arc.height+(arc.y(i)-arc.height)*reach);
-            canvas.rotate(degrees);
-            canvas.scale(scale,scale);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Color.WHITE);
-            paint.setAlpha(Math.round(255*alpha));
-            canvas.save();
-            canvas.clipPath(clip);
-            canvas.drawBitmap(apps.get(i).icon(),null,bounds,paint);
-            canvas.restore();
-            float ring=arc.ring*progress[i];
-            if(ring>0) {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setAlpha(Math.round(64*alpha));
-                paint.setStrokeWidth(ring);
-                canvas.drawCircle(0,0,arc.iconRadius+ring/2,paint);
-            }
-            canvas.restore();
-        }
-        if(redraw && !closed) postInvalidateOnAnimation();
+        renderer.draw(canvas, getAlpha());
+        if (redraw && !closed) postInvalidateOnAnimation();
+        else if (exiting && renderer.folded() && !closed) post(removeWheel);
     }
 }

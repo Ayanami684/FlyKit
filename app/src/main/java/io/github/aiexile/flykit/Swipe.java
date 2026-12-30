@@ -55,7 +55,15 @@ final class Swipe {
         return traveled(x,y) && diagonal(x,y);
     }
     boolean retreated(float x, float y) {
-        return Math.hypot(edge(x),height-y) < DRAW_DISTANCE;
+        // The original DOWN can be near the outer edge of a rounded corner.
+        // Leave room for jitter just after crossing the 50 dp reveal threshold.
+        return Math.hypot(edge(x),height-y) < DRAW_DISTANCE || Math.hypot(inward(x),y0-y) < 30;
+    }
+
+    // This pointer already belongs to the wheel. Clear both cancellation
+    // limits by 12 dp before a return trip, even on rounded corners.
+    boolean canReopen(float x, float y) {
+        return Math.hypot(edge(x),height-y) >= DRAW_DISTANCE+12 && Math.hypot(inward(x),y0-y) >= 42;
     }
 
     static final class Arc {

@@ -268,7 +268,11 @@ public final class EdgeModule extends XposedModule {
         private long downTime, replayTime = -1;
         private final GesturePolicy policy;
         private boolean claimed, waiting, revealBlocked;
-        private final Runnable timeout = () -> clear("timeout");
+        private final java.util.function.BooleanSupplier allowReopen = this::canReopen;
+        private final Runnable timeout = () -> {
+            if (panel != null) finishSelection(-1);
+            else clear("timeout");
+        };
         private final Runnable retryCorners = this::syncCorners;
 
         Controller(Context c) throws ReflectiveOperationException {
@@ -582,6 +586,25 @@ public final class EdgeModule extends XposedModule {
             Log.i(Zoom.TAG,"Chooser shown");
         }
 
+        private boolean canReopen() {
+            if (revealBlocked) return false;
+            try {
+                revealBlocked = snapshot != zoom.config || !zoom.unlocked()
+                        || zoom.currentUserId()!=0 || blocked(snapshot,swipe);
+            } catch (ReflectiveOperationException unavailable) {
+                revealBlocked = true;
+            }
+            return !revealBlocked;
+        }
+
+        private boolean returnedToCorner(MotionEvent e, float x, float y) {
+            if (swipe.retreated(x,y)) return true;
+            for (int i=0; i<e.getHistorySize(); i++) {
+                if (swipe.retreated(e.getHistoricalX(i)/density,e.getHistoricalY(i)/density)) return true;
+            }
+            return false;
+        }
+
         void consume(MotionEvent e) {
             trace.motion(e);
             int action = e.getActionMasked();
@@ -591,6 +614,18 @@ public final class EdgeModule extends XposedModule {
                 clear("interrupted"); return;
             }
             float x=e.getX()/density, y=e.getY()/density;
+            if (panel!=null && snapshot.wheelStyle()==WheelStyle.FLUID) {
+                if (panel.trackCorner(e,allowReopen)) {
+                    handler.removeCallbacks(timeout);
+                    handler.postDelayed(timeout,8000);
+                }
+            } else if (panel!=null && returnedToCorner(e,x,y)) {
+                // A return is final for the classic gesture.
+                trace.mark("wheel retreated");
+                panel.dismiss(FluidMotion.Exit.RETREAT,-1,null);
+                panel=null;
+                revealBlocked=true;
+            }
             if (panel==null) {
                 // A small diagonal at the start can still turn into a Home swipe.
                 if (!revealBlocked && swipe.canShow(x,y)) showPanel(e);
@@ -599,14 +634,13 @@ public final class EdgeModule extends XposedModule {
                     return;
                 }
             }
-            panel.update(x,y);
+            panel.update(x,y,e.getEventTime());
             if (action == MotionEvent.ACTION_UP) {
-                if (panel.selected>=0 || swipe.retreated(x,y)) { finishSelection(panel.selected); return; }
+                if (!panel.waitForTap(this::finishSelection)) { finishSelection(panel.selected); return; }
                 waiting=true;
                 trace.mark("wait for tap");
                 handler.removeCallbacks(timeout);
                 handler.postDelayed(timeout,5000);
-                panel.waitForTap(this::finishSelection);
                 Log.i(Zoom.TAG,"Waiting for tap");
             }
         }
@@ -621,18 +655,23 @@ public final class EdgeModule extends XposedModule {
                 GestureTrace session=trace;
                 session.mark("selection index=" + index + " launch=" + launch + " waiting=" + waiting);
                 boolean more=BuildConfig.APPLICATION_ID.equals(id);
+                boolean tool=SidebarTool.find(id)!=null;
                 StripView wheel=panel;
                 long selectedAt=SystemClock.uptimeMillis();
-                if (more) wheel.releaseForMenu();
-                else if (SidebarTool.find(id)!=null) panel.close();
-                else panel.dismiss();
+                MenuAnchor anchor=more ? wheel.releaseForMenu(index) : null;
+                // Capture tools must never see the closing wheel.
+                if (!more) {
+                    if (launch) wheel.dismiss(FluidMotion.Exit.COMMIT,index,
+                            tool ? () -> zoom.launch(config,id,session) : null);
+                    else wheel.dismiss();
+                }
                 panel=null;
                 clear("selection");
                 Log.i(Zoom.TAG,"Selected slot="+index);
                 if (more) {
                     if (!zoom.unlocked() || zoom.currentUserId()!=0) { wheel.close(); return; }
                     try {
-                        menu=new MoreMenu(window,zoom,config,origin.left,session,selectedAt,wheel::closeForMenu,choice -> {
+                        menu=new MoreMenu(window,zoom,config,anchor,session,selectedAt,wheel::closeForMenu,choice -> {
                             clear();
                             // Saving shortcuts refreshes the wheel while this menu stays open.
                             Zoom.Config current=zoom.config;
@@ -645,7 +684,7 @@ public final class EdgeModule extends XposedModule {
                         clear();
                         Log.w(Zoom.TAG,"Unable to show menu",e);
                     }
-                } else if (launch) zoom.launch(config,id,session);
+                } else if (launch && !tool) zoom.launch(config,id,session);
             } catch (Throwable error) { fail(error); }
         }
 

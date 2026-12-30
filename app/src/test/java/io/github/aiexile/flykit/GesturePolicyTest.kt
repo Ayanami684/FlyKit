@@ -23,7 +23,7 @@ class GesturePolicyTest {
     private lateinit var app: Application
     private lateinit var activity: ActivityManager
     private lateinit var policy: GesturePolicy
-    private val config = Zoom.Config(Swipe.BOTH, emptyList(), emptySet(), false, "")
+    private val config = Zoom.Config(Swipe.BOTH, emptyList(), emptySet(), false, false, WheelStyle.DEFAULT, "")
     private val swipe = Swipe.begin(1f, 799f, 360f, 800f, Swipe.BOTH, 48f)!!
 
     @Before fun setUp() {
@@ -105,10 +105,10 @@ class GesturePolicyTest {
     @Test fun normalAppsRespectLandscapeAndExclusions() {
         val landscape = Swipe.begin(1f, 359f, 800f, 360f, Swipe.BOTH, 48f)!!
         assertFalse(policy.blocked(config, landscape, 0L))
-        val portraitOnly = Zoom.Config(Swipe.BOTH, emptyList(), emptySet(), true, "")
+        val portraitOnly = Zoom.Config(Swipe.BOTH, emptyList(), emptySet(), true, false, WheelStyle.DEFAULT, "")
         assertTrue(policy.blocked(portraitOnly, landscape, 0L))
         assertFalse(policy.blocked(portraitOnly, swipe, 0L))
-        val excluded = Zoom.Config(Swipe.BOTH, emptyList(), setOf(app.packageName), false, "")
+        val excluded = Zoom.Config(Swipe.BOTH, emptyList(), setOf(app.packageName), false, false, WheelStyle.DEFAULT, "")
         assertTrue(policy.blocked(excluded, swipe, 0L))
     }
 
