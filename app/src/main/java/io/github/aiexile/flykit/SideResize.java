@@ -17,9 +17,8 @@ public final class SideResize {
         Class<?> manager = Class.forName(WM + "FlexibleCaptionViewTouchRegionMgr", false, loader);
         Class<?> caption = Class.forName(WM + "FlexibleCaptionView", false, loader);
         Class<?> zoom = Class.forName(WM + "FlexibleTaskCaptionView", false, loader);
-        Method rebuild = manager.getDeclaredMethod("updateTouchRegionInFlexible",
+        Method rebuild = RomAccess.hook(manager, void.class, "updateTouchRegionInFlexible",
                 int.class, int.class, boolean.class, float.class, caption, boolean.class);
-        if (rebuild.getReturnType() != void.class) throw new NoSuchMethodException(rebuild.toString());
         String[] names = {
                 "mLeftEdgeScaleBoundRegion", "mRightEdgeScaleBoundRegion",
                 "mLeftEdgeInsideScaleBoundRegion", "mRightEdgeInsideScaleBoundRegion",
@@ -27,10 +26,7 @@ public final class SideResize {
         };
         Field[] sides = new Field[names.length];
         for (int i = 0; i < names.length; i++) {
-            Field field = manager.getDeclaredField(names[i]);
-            if (field.getType() != Rect.class) throw new NoSuchFieldException(names[i]);
-            field.setAccessible(true);
-            sides[i] = field;
+            sides[i] = RomAccess.field(manager, Rect.class, names[i]);
         }
         SharedPreferences prefs = module.getRemotePreferences(GROUP);
         // The caller holds mTouchRegionLock and has not yet merged the individual

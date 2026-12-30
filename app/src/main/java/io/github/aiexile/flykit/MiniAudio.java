@@ -14,17 +14,30 @@ import java.util.Map;
 /** A temporary player multiplier. Never change the system media volume or another UID. */
 final class MiniAudio extends AudioManager.AudioPlaybackCallback {
     private final AudioManager audio;
-    private final Method uid, player, proxy, volume;
+    private record Calls(Method uid, Method player, Method proxy, Method volume) {}
+    private final Calls calls;
+
+    private static Calls bind() throws NoSuchMethodException {
+        Class<?> config = AudioPlaybackConfiguration.class;
+        Method proxy = RomAccess.method(config, Object.class, "getPlayerProxy");
+        return new Calls(RomAccess.method(config, int.class, "getClientUid"),
+                RomAccess.method(config, int.class, "getPlayerInterfaceId"), proxy,
+                RomAccess.method(proxy.getReturnType(), void.class, "setVolume", float.class));
+    }
+
+    static boolean supported() {
+        try { bind(); return true; }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w(Zoom.TAG, "Mini audio unavailable", e);
+            return false;
+        }
+    }
     private final Map<Integer, Object> silenced = new HashMap<>();
     private int target = -1;
 
     MiniAudio(Context context) throws ReflectiveOperationException {
         audio = context.getSystemService(AudioManager.class);
-        Class<?> config = AudioPlaybackConfiguration.class;
-        uid = config.getMethod("getClientUid");
-        player = config.getMethod("getPlayerInterfaceId");
-        proxy = config.getMethod("getPlayerProxy");
-        volume = proxy.getReturnType().getMethod("setVolume", float.class);
+        calls = bind();
     }
 
     static boolean eligible(int client, int target, int usage) {
@@ -45,12 +58,12 @@ final class MiniAudio extends AudioManager.AudioPlaybackCallback {
         if (target == -1) return;
         for (AudioPlaybackConfiguration config : configs) {
             try {
-                if (!eligible((int) uid.invoke(config), target, config.getAudioAttributes().getUsage())) continue;
-                int id = (int) player.invoke(config);
+                if (!eligible((int) calls.uid.invoke(config), target, config.getAudioAttributes().getUsage())) continue;
+                int id = (int) calls.player.invoke(config);
                 if (silenced.containsKey(id)) continue;
-                Object handle = proxy.invoke(config);
+                Object handle = calls.proxy.invoke(config);
                 if (handle == null) continue;
-                volume.invoke(handle, 0f);
+                calls.volume.invoke(handle, 0f);
                 silenced.put(id, handle);
                 Log.d(Zoom.TAG, "Mini media player muted");
             } catch (ReflectiveOperationException | RuntimeException error) {
@@ -64,7 +77,7 @@ final class MiniAudio extends AudioManager.AudioPlaybackCallback {
         try { audio.unregisterAudioPlaybackCallback(this); }
         catch (RuntimeException error) { Log.w(Zoom.TAG, "Mini audio cleanup", error); }
         for (Object handle : silenced.values()) {
-            try { volume.invoke(handle, 1f); }
+            try { calls.volume.invoke(handle, 1f); }
             catch (ReflectiveOperationException | RuntimeException ignored) { /* Released player. */ }
         }
         Log.d(Zoom.TAG, "Mini sound restored, players=" + silenced.size());

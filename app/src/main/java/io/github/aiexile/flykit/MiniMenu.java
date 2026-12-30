@@ -14,22 +14,31 @@ final class MiniMenu extends View {
     enum Action { DISMISS, SOUND, SIZE }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
-    private final boolean muted, large;
+    private final boolean muted, large, soundEnabled, sizeEnabled;
     private final Consumer<Action> callback;
     private Action down;
     private float radius, gap;
     private boolean vertical;
 
-    MiniMenu(Context context, boolean muted, boolean large, Consumer<Action> callback) {
+    MiniMenu(Context context, boolean muted, boolean large, boolean soundEnabled, boolean sizeEnabled,
+             Consumer<Action> callback) {
         super(context);
         this.muted = muted;
         this.large = large;
         this.callback = callback;
-        setContentDescription((muted ? "取消静音" : "静音") + "，" + (large ? "缩小迷你窗" : "放大迷你窗"));
+        this.soundEnabled = soundEnabled;
+        this.sizeEnabled = sizeEnabled;
+        String sound = muted ? "取消静音" : "静音";
+        String size = large ? "缩小迷你窗" : "放大迷你窗";
+        setContentDescription(!soundEnabled ? size : !sizeEnabled ? sound : sound + "，" + size);
     }
 
-    static LayoutParams params(Rect bounds, String title) {
-        LayoutParams p = new LayoutParams(bounds.width(), bounds.height(), LayoutParams.TYPE_APPLICATION_OVERLAY,
+    // ColorOS system_server panel, limited to the task rectangle while the menu is showing.
+    static final int PANEL_TYPE = 2024;
+
+    @SuppressLint("RtlHardcoded") // Absolute display coordinates, including on RTL devices.
+    static LayoutParams params(Rect bounds) {
+        LayoutParams p = new LayoutParams(bounds.width(), bounds.height(), PANEL_TYPE,
                 LayoutParams.FLAG_NOT_FOCUSABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH | LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
@@ -38,7 +47,7 @@ final class MiniMenu extends View {
         p.y = bounds.top;
         p.setFitInsetsTypes(0);
         p.layoutInDisplayCutoutMode = LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        p.setTitle(title);
+        p.setTitle("FlyKit.MiniMenu");
         return p;
     }
 
@@ -56,7 +65,7 @@ final class MiniMenu extends View {
         vertical = h >= w;
         float shortSide = Math.min(w, h);
         radius = Math.min(shortSide * (large ? .176f : .192f), Math.max(w, h) * .19f);
-        gap = Math.min(Math.max(w, h) * .245f, shortSide * (large ? .258f : .302f));
+        gap = !soundEnabled || !sizeEnabled ? 0 : Math.min(Math.max(w, h) * .245f, shortSide * (large ? .258f : .302f));
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -65,8 +74,8 @@ final class MiniMenu extends View {
         paint.setColor(0x33000000);
         canvas.drawRoundRect(0, 0, getWidth(), getHeight(), corner, corner, paint);
         canvas.translate(getWidth() * .5f, getHeight() * .5f);
-        button(canvas, Action.SOUND, -gap);
-        button(canvas, Action.SIZE, gap);
+        if (soundEnabled) button(canvas, Action.SOUND, -gap);
+        if (sizeEnabled) button(canvas, Action.SIZE, gap);
     }
 
     private void button(Canvas c, Action action, float offset) {
@@ -113,6 +122,8 @@ final class MiniMenu extends View {
         float dx = x - getWidth() * .5f, dy = y - getHeight() * .5f;
         float along = vertical ? dy : dx, across = vertical ? dx : dy;
         if (Math.hypot(Math.abs(along) - gap, across) > radius * 1.12f) return Action.DISMISS;
+        if (!sizeEnabled) return Action.SOUND;
+        if (!soundEnabled) return Action.SIZE;
         return along < 0 ? Action.SOUND : Action.SIZE;
     }
 

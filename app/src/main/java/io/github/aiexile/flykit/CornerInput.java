@@ -56,8 +56,7 @@ final class CornerInput {
     // Optional. If unavailable, the listener can still observe the double tap.
     void prepareClaim() {
         try {
-            Field field = compat.getClass().getDeclaredField("mInputMonitor");
-            field.setAccessible(true);
+            Field field = RomAccess.field(compat.getClass(), Object.class, "mInputMonitor");
             monitor = field.get(compat);
             if (monitor != null) pilfer = field.getType().getMethod("pilferPointers");
         } catch (ReflectiveOperationException | RuntimeException error) {

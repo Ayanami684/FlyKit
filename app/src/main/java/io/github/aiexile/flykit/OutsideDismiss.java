@@ -35,27 +35,27 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
     private WindowManager wm;
     private OutsideTapView view;
     private OutsideDoubleTap monitor;
-    private MiniController mini;
     private int target = -1, mode;
+    private volatile boolean installed;
 
     static void install(XposedInterface module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> manager = Class.forName(FLEX + "FlexibleTaskManager", false, loader);
         OutsideDismiss control = new OutsideDismiss(manager, loader, module.getRemotePreferences(SideResize.GROUP));
-        Method appeared = manager.getDeclaredMethod("onFlexibleTaskAppeared", RunningTaskInfo.class, SurfaceControl.class);
-        Method changed = manager.getDeclaredMethod("onFlexibleTaskChanged", RunningTaskInfo.class, SurfaceControl.class);
-        Method vanished = manager.getDeclaredMethod("onFlexibleTaskVanished", RunningTaskInfo.class);
+        Method appeared = RomAccess.hook(manager, void.class, "onFlexibleTaskAppeared", RunningTaskInfo.class, SurfaceControl.class);
+        Method changed = RomAccess.hook(manager, void.class, "onFlexibleTaskChanged", RunningTaskInfo.class, SurfaceControl.class);
+        Method vanished = RomAccess.hook(manager, void.class, "onFlexibleTaskVanished", RunningTaskInfo.class);
         // Install teardown first. Never run WindowManager calls under ColorOS's mManagersLock.
         for (Method callback : new Method[]{vanished, changed, appeared}) {
             module.hook(callback).intercept(chain -> {
                 Object result = chain.proceed();
-                if (chain.getArg(0) instanceof RunningTaskInfo info) {
+                if (control.installed && chain.getArg(0) instanceof RunningTaskInfo info) {
                     Object owner = chain.getThisObject();
-                    SurfaceControl surface = callback == vanished ? null : (SurfaceControl) chain.getArg(1);
-                    control.main.post(() -> control.update(owner, info, callback == vanished, surface));
+                    control.main.post(() -> control.update(owner, info, callback == vanished));
                 }
                 return result;
             });
         }
+        control.installed = true;
         module.log(Log.INFO, Zoom.TAG, "Outside tap hook installed");
         Log.i(Zoom.TAG, "Outside tap hook ready, mode=" + control.prefs.getInt(KEY, 0));
     }
@@ -64,24 +64,18 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
             throws ReflectiveOperationException {
         this.prefs = prefs;
         this.loader = loader;
-        context = manager.getDeclaredField("mContext");
-        context.setAccessible(true);
+        context = RomAccess.field(manager, Context.class, "mContext");
         user = RunningTaskInfo.class.getField("userId");
         display = RunningTaskInfo.class.getField("displayId");
         focused = RunningTaskInfo.class.getField("isFocused");
         currentUser = Class.forName("com.oplus.wrapper.app.ActivityManager", false, loader)
                 .getMethod("getCurrentUser");
         Class<?> utils = Class.forName(FLEX + "utils.FlexibleUtils", false, loader);
-        bounds = utils.getMethod("getFlexibleTaskScaleBounds", RunningTaskInfo.class);
-        state = utils.getMethod("getFlexibleTaskState", RunningTaskInfo.class);
+        bounds = RomAccess.staticMethod(utils, Rect.class, "getFlexibleTaskScaleBounds", RunningTaskInfo.class);
+        state = RomAccess.staticMethod(utils, int.class, "getFlexibleTaskState", RunningTaskInfo.class);
         normal = utils.getField("FLEXIBLE_DEFAULT_STATE").getInt(null);
         close = utils.getField("FLEXIBLE_TASK_CLOSE_EVENT").getInt(null);
-        notifyEvent = utils.getMethod("notifyFlexibleTaskEvent", int.class, int.class, Bundle.class);
-        try {
-            mini = new MiniController(utils, loader, main);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            Log.w(Zoom.TAG, "Mini menu unavailable", error);
-        }
+        notifyEvent = RomAccess.staticMethod(utils, void.class, "notifyFlexibleTaskEvent", int.class, int.class, Bundle.class);
         prefs.registerOnSharedPreferenceChangeListener(this);
     }
 
@@ -103,18 +97,13 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences ignored, String key) {
-        if (key == null || KEY.equals(key) || MINI_MENU.equals(key)) main.post(() -> {
+        if (key == null || KEY.equals(key)) main.post(() -> {
             Log.i(Zoom.TAG, "Outside tap mode=" + prefs.getInt(KEY, 0));
-            refreshMini();
             refresh();
         });
     }
 
     void update(Object owner, RunningTaskInfo info, boolean removed) {
-        update(owner, info, removed, null);
-    }
-
-    private void update(Object owner, RunningTaskInfo info, boolean removed, SurfaceControl surface) {
         try {
             windows.remove(info.taskId);
             int kind = removed || !info.isVisible() || display.getInt(info) != Display.DEFAULT_DISPLAY
@@ -133,12 +122,6 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
                     prepare(app);
                 }
             }
-            if (mini != null) {
-                Window window = windows.get(info.taskId);
-                mini.update(info, user.getInt(info) == 0 ? kind : 0,
-                        window == null ? null : window.bounds, surface);
-                refreshMini();
-            }
             refresh();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             clear();
@@ -153,21 +136,6 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
         wm = windowContext.getSystemService(WindowManager.class);
     }
 
-    private void refreshMini() {
-        if (mini == null) return;
-        try {
-            if (!mini.hasTask() || !prefs.getBoolean(MINI_MENU, false) || !allowed()) {
-                mini.stop();
-                return;
-            }
-            prepareWindow();
-            mini.start(windowContext);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            mini.stop();
-            Log.w(Zoom.TAG, "Cannot enable mini menu", error);
-        }
-    }
-
     private void refresh() {
         try {
             int setting = prefs.getInt(KEY, 0);
@@ -178,7 +146,7 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
                 Window window = entry.getValue();
                 // Never cover a second small window or guess between conflicting focus updates.
                 if (window.bounds.isEmpty()) { hide(); return; }
-                holes.add(mini == null ? window.bounds : mini.visibleBounds(entry.getKey(), window.bounds));
+                holes.add(window.bounds);
                 if (window.focused) {
                     if (!window.eligible || next != -1) { hide(); return; }
                     next = entry.getKey();
@@ -234,7 +202,6 @@ public final class OutsideDismiss implements SharedPreferences.OnSharedPreferenc
     }
 
     private void clear() {
-        if (mini != null) mini.clear();
         windows.clear();
         hide();
     }

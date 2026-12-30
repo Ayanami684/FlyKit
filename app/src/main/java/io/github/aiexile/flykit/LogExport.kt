@@ -56,7 +56,8 @@ internal object LogExport {
     suspend fun save(resolver: ContentResolver): String = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"))
-        val reply = ScopeDiagnostics.check(resolver, trace = true)
+        val hooks = ScopeDiagnostics.check(resolver, trace = true)
+        val reply = hooks.ui
         val trace = reply?.getString("trace")
         val system = systemEvents(now)
         val report = buildString {
@@ -64,6 +65,8 @@ internal object LogExport {
             appendLine("${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} ${Build.DISPLAY}")
             appendLine("SystemUI module=${reply?.getString("module")} ready=${reply?.getBoolean("ready")} " +
                 "framework=${reply?.getString("framework")} slots=${reply?.getInt("slots")}")
+            appendLine("system_server module=${hooks.system?.getString("module")}")
+            appendLine(Capability.entries.joinToString(" ") { "${it.key}=${hooks[it] ?: "unknown"}" })
             appendLine("System log available=${system != null} claimAxesDp=3 revealDp=50")
             append(GestureReport.timeline(trace ?: "No SystemUI trace", system.orEmpty(), now))
         }

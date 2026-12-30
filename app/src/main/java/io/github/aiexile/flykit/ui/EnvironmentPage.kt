@@ -1,11 +1,8 @@
 package io.github.aiexile.flykit.ui
 
 import android.os.Build
-import android.os.Bundle
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -16,9 +13,9 @@ import androidx.compose.ui.platform.LocalContext
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import io.github.aiexile.flykit.BuildConfig
+import io.github.aiexile.flykit.Capability
 import io.github.aiexile.flykit.DeviceInfo
 import io.github.aiexile.flykit.LogExport
-import io.github.aiexile.flykit.ScopeDiagnostics
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -30,16 +27,9 @@ internal fun EnvironmentPage() {
     val device by produceState<DeviceInfo?>(null) { value = DeviceInfo.read(context.contentResolver) }
     var collecting by remember { mutableStateOf(false) }
     var saved by rememberSaveable { mutableStateOf<String?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    var checking by remember { mutableStateOf(true) }
-    var report by remember { mutableStateOf<Bundle?>(null) }
-    LaunchedEffect(attempt) {
-        Framework.refresh()
-        checking = true
-        report = ScopeDiagnostics.check(context.contentResolver)
-        checking = false
-    }
-    val result = report
+    val checking = Framework.checking
+    val hooks = Framework.hooks
+    val result = hooks.ui
     Group(title = "运行环境") {
         val framework = Framework.description ?: when {
             checking -> "正在检测…"
@@ -52,7 +42,7 @@ internal fun EnvironmentPage() {
         Divider()
         ScopeRow("侧滑手势与小窗关闭作用域", ModuleScope.Gesture)
         Divider()
-        ScopeRow("小窗缩放作用域", ModuleScope.Resize, last = true)
+        ScopeRow("迷你窗与小窗缩放作用域", ModuleScope.Resize, last = true)
     }
     Group(title = "设备信息") {
         SettingRow("当前设备", device?.name ?: "正在读取…", first = true)
@@ -63,20 +53,31 @@ internal fun EnvironmentPage() {
         Divider()
         SettingRow("处理器", device?.processor ?: "正在读取…", last = true)
     }
-    Group(title = "诊断") {
-        val status = when {
-            checking -> "正在等待系统界面回应…"
-            Build.VERSION.SDK_INT != 37 -> "当前系统版本不在适配范围内，需要 Android 17（API 37）。"
-            result == null -> "系统界面未回应。请检查 LSPosed 作用域、全面屏手势，更新模块后需重启系统界面。"
-            result.getString("module") != BuildConfig.VERSION_NAME ->
-                "系统界面仍在使用 ${result.getString("module")}，请重启作用域。"
-            !result.getBoolean("ready") -> "系统界面已回应，手势接口不可用。请检查固件版本。"
-            else -> "手势接口已挂载，已加载 ${result.getInt("slots")} 个快捷项。"
+    Group(title = "功能兼容性") {
+        Capability.entries.forEachIndexed { index, feature ->
+            if (index != 0) Divider()
+            val scope = if (feature.system) ModuleScope.Resize else ModuleScope.Gesture
+            val restart = if (feature.system) "软重启 Android" else "重启系统界面"
+            val source = hooks.source(feature)
+            val status = when {
+                checking -> "正在检测…"
+                Build.VERSION.SDK_INT != 37 -> "仅适配 Android 17"
+                Framework.granted?.contains(scope.target) == false -> "未授权${scope.label}"
+                source == null -> "${scope.label}未回应，请检查作用域或$restart"
+                hooks[feature] == null -> "诊断版本不匹配，请$restart"
+                hooks[feature] == false -> "接口不可用"
+                feature == Capability.Gesture && !source.getBoolean("initialized") -> "已挂载，等待导航初始化"
+                feature == Capability.Gesture && !source.getBoolean("interior") -> "部分可用，仅支持导航边缘"
+                feature == Capability.Gesture -> "已挂载，已加载 ${source.getInt("slots")} 个快捷项"
+                feature == Capability.Audio || feature == Capability.Resize -> "接口匹配"
+                else -> "已挂载"
+            }
+            SettingRow(feature.title, status, first = index == 0, last = index == Capability.entries.lastIndex)
         }
-        SettingRow("系统界面", status, first = true)
-        Divider()
-        SettingRow("重新检测", "向当前系统界面请求运行状态", enabled = !checking,
-            onClick = { attempt++ })
+    }
+    Group(title = "诊断") {
+        SettingRow("重新检测", "向系统界面和系统框架请求运行状态", enabled = !checking, first = true,
+            onClick = { Framework.check(context.contentResolver) })
         Divider()
         SettingRow("收集详细日志", when {
             collecting -> "正在保存手势和系统动画记录…"

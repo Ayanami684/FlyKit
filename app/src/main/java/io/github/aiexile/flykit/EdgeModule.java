@@ -19,7 +19,8 @@ import io.github.libxposed.api.XposedInterface.Invoker;
 public final class EdgeModule extends XposedModule {
     private static final String DETECTOR =
             "com.oplus.systemui.navigationbar.gesture.sidegesture.SideGestureDetector";
-    private boolean host, installed;
+    private final HookReport report = new HookReport();
+    private boolean host, started, installed;
     private volatile boolean disabled;
     private Field context, displaySize, sysUiFlags;
     private Method shouldRespond, displayId;
@@ -29,7 +30,7 @@ public final class EdgeModule extends XposedModule {
     private Method leftWidth, rightWidth, bottomHeight;
     private Invoker<?, Method> original;
     private ClassLoader loader;
-    private Controller controller;
+    private volatile Controller controller;
     private record Claim(int device, long time, GestureTrace trace) {}
     private volatile Claim cornerClaim;
 
@@ -40,52 +41,81 @@ public final class EdgeModule extends XposedModule {
     @Override public void onSystemServerStarting(SystemServerStartingParam p) {
         if (Build.VERSION.SDK_INT != 37) return;
         try {
-            SideResize.install(this, p.getClassLoader());
+            MiniController.install(this, p.getClassLoader(), report);
         } catch (Throwable t) {
+            report.status(HookReport.MENU, false);
+            report.status(HookReport.AUDIO, false);
+            report.status(HookReport.RESIZE, false);
+            log(Log.WARN, Zoom.TAG, "Mini caption hook unavailable", t);
+        }
+        try {
+            SideResize.install(this, p.getClassLoader());
+            report.status(HookReport.SIDE, true);
+        } catch (Throwable t) {
+            report.status(HookReport.SIDE, false);
             log(Log.WARN, Zoom.TAG, "Side resize control unavailable", t);
         }
+        HookReport.listen(true, report::snapshot);
+    }
+
+    private Bundle uiReport() {
+        Bundle reply = report.snapshot();
+        reply.putString("framework", getFrameworkName() + " " + getFrameworkVersion());
+        reply.putInt("api", getApiVersion());
+        boolean ready = installed && !disabled && claimPointers != null;
+        reply.putBoolean("ready", ready);
+        reply.putBoolean(HookReport.GESTURE, ready);
+        Controller state = controller;
+        reply.putBoolean("initialized", state != null);
+        reply.putBoolean("interior", bottomHeight != null && (state == null || !state.unavailable));
+        Zoom.Config config = state == null ? null : state.zoom.config;
+        int slots = 0;
+        if (config != null) for (Zoom.Entry entry : config.apps())
+            if (!BuildConfig.APPLICATION_ID.equals(entry.pkg())) slots++;
+        reply.putInt("slots", slots);
+        return reply;
     }
 
     @Override public void onPackageReady(PackageReadyParam p) {
-        if (!host || installed || !Zoom.HOST.equals(p.getPackageName()) || Build.VERSION.SDK_INT != 37) return;
+        if (!host || started || !Zoom.HOST.equals(p.getPackageName()) || Build.VERSION.SDK_INT != 37) return;
+        started = true;
         try {
             OutsideDismiss.install(this, p.getClassLoader());
+            report.status(HookReport.OUTSIDE, true);
         } catch (Throwable t) {
+            report.status(HookReport.OUTSIDE, false);
             log(Log.WARN, Zoom.TAG, "Outside tap control unavailable", t);
         }
         try {
             loader = p.getClassLoader();
             Class<?> type = Class.forName(DETECTOR, false, loader);
-            context = field(type, "mContext");
-            displaySize = field(type, "mDisplaySize");
+            context = RomAccess.field(type, Context.class, "mContext");
+            displaySize = RomAccess.field(type, Point.class, "mDisplaySize");
             try {
-                sysUiFlags = field(type, "mSysUiFlags");
+                sysUiFlags = RomAccess.field(type, long.class, "mSysUiFlags");
             } catch (ReflectiveOperationException | RuntimeException e) {
                 log(Log.WARN, Zoom.TAG, "Notification panel state unavailable", e);
             }
-            shouldRespond = type.getDeclaredMethod("shouldRespondToGesture");
-            shouldRespond.setAccessible(true);
+            shouldRespond = RomAccess.method(type, boolean.class, "shouldRespondToGesture");
             displayId = MotionEvent.class.getMethod("getDisplayId");
             try {
-                backEnabled = field(type, "mIsBackGestureAllowed");
-                quickstepDisabled = field(type, "mDisabledForQuickstep");
-                pip = field(type, "mPipExcludedBounds");
+                backEnabled = RomAccess.field(type, boolean.class, "mIsBackGestureAllowed");
+                quickstepDisabled = RomAccess.field(type, boolean.class, "mDisabledForQuickstep");
+                pip = RomAccess.field(type, Rect.class, "mPipExcludedBounds");
                 Class<?> handler = Class.forName(
                         "com.android.systemui.navigationbar.gestural.DisplayBackGestureHandlerImpl",false,loader);
-                monitorCompat = field(handler,"inputMonitorCompat");
-                inputMonitor = field(monitorCompat.getType(),"mInputMonitor");
-                claimPointers = inputMonitor.getType().getMethod("pilferPointers");
-                gestureConfig=field(type,"mSideGestureConfiguration");
+                monitorCompat = RomAccess.field(handler, Object.class, "inputMonitorCompat");
+                inputMonitor = RomAccess.field(monitorCompat.getType(), Object.class, "mInputMonitor");
+                claimPointers = RomAccess.method(inputMonitor.getType(), void.class, "pilferPointers");
+                gestureConfig=RomAccess.field(type, Object.class, "mSideGestureConfiguration");
                 Class<?> zones=gestureConfig.getType();
-                leftWidth=zones.getMethod("getSideGestureAreaWidthLeft");
-                rightWidth=zones.getMethod("getSideGestureAreaWidthRight");
-                bottomHeight=zones.getMethod("getBottomGestureAreaHeight");
-            } catch (ReflectiveOperationException e) {
+                leftWidth=RomAccess.method(zones, int.class, "getSideGestureAreaWidthLeft");
+                rightWidth=RomAccess.method(zones, int.class, "getSideGestureAreaWidthRight");
+                bottomHeight=RomAccess.method(zones, int.class, "getBottomGestureAreaHeight");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 log(Log.WARN, Zoom.TAG, "Limited corner gesture support", e);
             }
-            Method method = type.getDeclaredMethod("onMotionEventImpl", MotionEvent.class, Map.class);
-            if (method.getReturnType() != void.class) return;
-            method.setAccessible(true);
+            Method method = RomAccess.hook(type, void.class, "onMotionEventImpl", MotionEvent.class, Map.class);
             original = getInvoker(method).setType(new Invoker.Type.Origin());
             hook(method).intercept(this::interceptMotion);
             installed = true;
@@ -95,6 +125,8 @@ public final class EdgeModule extends XposedModule {
             log(Log.INFO, Zoom.TAG, "SideGestureDetector hook installed corners="+(claimPointers!=null));
         } catch (Throwable t) {
             log(Log.WARN, Zoom.TAG, "Unsupported SystemUI. No gesture hook.", t);
+        } finally {
+            HookReport.listen(false, this::uiReport);
         }
     }
 
@@ -151,8 +183,8 @@ public final class EdgeModule extends XposedModule {
     // for firmware where this notification is missing.
     private void prepareOnNavigationReady(Class<?> type) {
         try {
-            Field thread=field(type,"mGestureUIHandler"), display=field(type,"mDisplayId");
-            hook(type.getDeclaredMethod("setIsBackGestureAllowed",boolean.class)).intercept(chain -> {
+            Field thread=RomAccess.field(type, Handler.class, "mGestureUIHandler"), display=RomAccess.field(type, int.class, "mDisplayId");
+            hook(RomAccess.hook(type, void.class, "setIsBackGestureAllowed",boolean.class)).intercept(chain -> {
                 Object result=chain.proceed();
                 try {
                     Object target=chain.getThisObject();
@@ -176,12 +208,6 @@ public final class EdgeModule extends XposedModule {
         if (controller.handler.getLooper()!=Looper.myLooper()) return;
         controller.primary=target;
         controller.syncCorners();
-    }
-
-    private static Field field(Class<?> c, String name) throws ReflectiveOperationException {
-        Field f = c.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
     }
 
     private Object interceptMotion(XposedInterface.Chain chain) throws Throwable {
@@ -228,7 +254,8 @@ public final class EdgeModule extends XposedModule {
         private Object primary, detector;
         private CornerInput corners;
         private CornerRadii radii;
-        private boolean interior, unavailable;
+        private boolean interior;
+        private volatile boolean unavailable;
         private Zoom.Config snapshot;
         private Swipe swipe;
         private GestureTrace trace;
@@ -253,7 +280,6 @@ public final class EdgeModule extends XposedModule {
             app.getContentResolver().registerContentObserver(ConfigProvider.URI, false, new ContentObserver(handler) {
                 @Override public void onChange(boolean self) { suspend("config changed"); zoom.config = null; zoom.refresh(); }
             });
-            registerDiagnostics();
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
             filter.addAction(Intent.ACTION_USER_UNLOCKED);
@@ -322,35 +348,6 @@ public final class EdgeModule extends XposedModule {
             } catch (RuntimeException e) {
                 Log.w(Zoom.TAG,"Using screen broadcasts for corner input",e);
             }
-        }
-
-        // Keep the probe independent of selection updates and off the gesture thread.
-        private void registerDiagnostics() {
-            try {
-                ContentResolver resolver = app.getContentResolver();
-                resolver.registerContentObserver(ConfigProvider.PROBE, true, new ContentObserver(zoom.worker) {
-                    @Override public void onChange(boolean self, android.net.Uri uri) {
-                        if (uri == null || uri.getPathSegments().size() != 2) return;
-                        try {
-                            Bundle reply = new Bundle();
-                            reply.putString("framework", getFrameworkName() + " " + getFrameworkVersion());
-                            reply.putInt("api", getApiVersion());
-                            reply.putString("module", BuildConfig.VERSION_NAME);
-                            reply.putBoolean("ready", !disabled && claimPointers != null);
-                            Zoom.Config config = zoom.config;
-                            int slots = 0;
-                            if (config != null) for (Zoom.Entry app : config.apps())
-                                if (!BuildConfig.APPLICATION_ID.equals(app.pkg())) slots++;
-                            reply.putInt("slots", slots);
-                            String token = uri.getLastPathSegment();
-                            if (token != null && token.startsWith("trace-")) {
-                                reply.putString("trace", GestureTrace.snapshot());
-                            }
-                            resolver.call(ConfigProvider.PROBE, ConfigProvider.REPORT, token, reply);
-                        } catch (RuntimeException e) { Log.w(Zoom.TAG, "Scope probe unavailable", e); }
-                    }
-                });
-            } catch (RuntimeException e) { Log.w(Zoom.TAG, "Scope observer unavailable", e); }
         }
 
         void suspend() { suspend("suspend"); }

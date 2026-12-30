@@ -31,8 +31,8 @@ final class Zoom {
         Class<?> cls = Class.forName("com.oplus.zoomwindow.OplusZoomWindowManager", false, loader);
         manager = cls.getMethod("getInstance").invoke(null);
         if (manager == null) throw new IllegalStateException("Missing ZoomWindow service");
-        supported = cls.getMethod("isSupportZoomMode", String.class, int.class, String.class, Bundle.class);
-        start = cls.getMethod("startZoomWindow", Intent.class, Bundle.class, int.class, String.class);
+        supported = RomAccess.method(cls, boolean.class, "isSupportZoomMode", String.class, int.class, String.class, Bundle.class);
+        start = RomAccess.method(cls, int.class, "startZoomWindow", Intent.class, Bundle.class, int.class, String.class);
         currentUser = Class.forName("com.oplus.wrapper.app.ActivityManager", false, loader)
                 .getMethod("getCurrentUser");
         HandlerThread bg = new HandlerThread("FlyKit.config", android.os.Process.THREAD_PRIORITY_BACKGROUND);

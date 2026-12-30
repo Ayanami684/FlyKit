@@ -4,6 +4,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 import java.util.HashSet;
 
@@ -18,13 +19,19 @@ public final class ConfigProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String token, Bundle extras) {
-        getContext().enforceCallingPermission("android.permission.INTERNAL_SYSTEM_WINDOW", "SystemUI only");
-        if (!Zoom.HOST.equals(getCallingPackage()) || token == null || extras == null)
-            throw new SecurityException("SystemUI only");
+        getContext().enforceCallingPermission("android.permission.INTERNAL_SYSTEM_WINDOW", "FlyKit system callers only");
+        if (token == null || extras == null) throw new IllegalArgumentException("Missing request");
+        String caller = getCallingPackage();
+        if (REPORT.equals(method) && Binder.getCallingUid() == android.os.Process.SYSTEM_UID
+                && "android".equals(caller)) {
+            ScopeDiagnostics.report(token, true, extras);
+            return Bundle.EMPTY;
+        }
+        if (!Zoom.HOST.equals(caller)) throw new SecurityException("SystemUI only");
         if (SAVE.equals(method)) return saveShortcuts(token, extras.getStringArray("items"),
                 extras.getBoolean(RELOAD_BY_CALLER));
         if (!REPORT.equals(method)) throw new IllegalArgumentException("Unknown FlyKit request");
-        ScopeDiagnostics.report(token, extras);
+        ScopeDiagnostics.report(token, false, extras);
         return Bundle.EMPTY;
     }
 

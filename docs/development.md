@@ -19,14 +19,14 @@
 | 功能 | 作用域 | 首次授权或更新对应代码后 |
 | --- | --- | --- |
 | 侧滑手势、轮盘和点击小窗外部关闭 | 系统界面 `com.android.systemui` | 重启系统界面 |
-| 禁用左右边缘缩放 | 系统框架 `system` | 软重启 Android |
+| 长按迷你窗、禁用左右边缘缩放 | 系统框架 `system` | 软重启 Android |
 
-「功能」页右上角的环形箭头只会重启系统界面。更新模块后先打开一次 FlyKit，再重启相应进程。「设置 → 诊断 → 重新检测」会查询当前系统界面，旧进程可能无法回应新版诊断。
+「功能」页右上角的环形箭头只会重启系统界面。更新模块后先打开一次 FlyKit，再重启相应进程。「设置 → 诊断 → 重新检测」会分别查询当前系统界面和系统框架，旧进程可能无法回应新版诊断。
 
 ## 代码导览
 
 - [设置界面](../app/src/main/java/io/github/aiexile/flykit/ui)提供三页导航、快捷项编辑、触发范围预览和停用名单。编辑页和预览页通过 Miuix Navigation 处理展开转场和预测性返回。
-- [SettingsActivity](../app/src/main/java/io/github/aiexile/flykit/SettingsActivity.kt) 枚举应用并写入配置。[ConfigProvider](../app/src/main/java/io/github/aiexile/flykit/ConfigProvider.java) 只允许系统界面读取配置、更新快捷项及回复诊断。
+- [SettingsActivity](../app/src/main/java/io/github/aiexile/flykit/SettingsActivity.kt) 枚举应用并写入配置。[ConfigProvider](../app/src/main/java/io/github/aiexile/flykit/ConfigProvider.java) 只允许系统界面读取配置和更新快捷项。系统框架可单独回复诊断，不能改动快捷项。
 - [EdgeModule](../app/src/main/java/io/github/aiexile/flykit/EdgeModule.java)、CornerInput、[Swipe](../app/src/main/java/io/github/aiexile/flykit/Swipe.java) 和 GesturePolicy 处理触摸输入。StripView 和轮盘预览共用 `Swipe.Arc` 坐标。
 - [MoreMenu](../app/src/main/java/io/github/aiexile/flykit/MoreMenu.kt) 显示悬浮菜单，SidebarTool 调用系统工具，Zoom 请求原生小窗。工具图标从本机智能侧边栏读取。
 - [SideResize](../app/src/main/java/io/github/aiexile/flykit/SideResize.java) 在系统框架合并小窗触摸区域前清空左右边缘及其扩展区域。开关默认关闭，通过 LSPosed 远程偏好保存。切换后重新打开小窗生效，两个下角、底边和顶部控件保持系统行为。
@@ -61,6 +61,12 @@
 
 「设置」页显示运行环境、设备信息和诊断。设备名称优先使用本机的商品名，无法读取时尝试系统设备名称。处理器名称优先匹配本机 ColorOS 设置中的型号表，缺少对应条目时使用内置对照表。匹配在本地完成，无法确定具体型号时显示系列或厂商名称。
 
+## 固件兼容性
+
+[RomAccess](../app/src/main/java/io/github/aiexile/flykit/RomAccess.java) 根据实际 Class 缓存反射结果。读取属性时允许查找父类和已知别名。安装 Hook 只匹配目标类自身声明的方法，校验参数、返回值和静态标志，避免挂到通用父类。迷你窗优先读取 isMiniZoomState()，缺失时只认 getFlexibleZoomState() 或 mFlexibleZoomState 等于 2 的可见任务。释放回调支持一个或两个参数。
+
+[HookReport](../app/src/main/java/io/github/aiexile/flykit/HookReport.java) 在两个进程中分别监听带随机令牌的诊断请求，不依赖侧滑已触发。每次最多等待 2.5 秒，保留单侧回应。只有版本与协议匹配且明确不可用的功能才会限制开启。权限未授予、旧进程和超时不等于固件不支持。详细日志包含六项检测结果。
+
 ## 诊断日志
 
 出现异常后尽快打开「设置 → 诊断 → 收集详细日志」。无需事先连接电脑或开启录制。等待保存结果，在手机的 `Download/FlyKit/` 中找到对应时间的 TXT 文件。请保留这份文件和大致发生时间，避免在收集前重启系统界面。文件不会自动上传。
@@ -77,17 +83,17 @@
 
 ## 自动检查
 
-先构建 APK，再在项目根目录运行单元测试、Lint 和独立的手势检查。最后一条命令还需要 Python 和目标固件中的两个文件，请替换占位路径。
+先构建 APK，再在项目根目录运行单元测试、Lint 和独立的手势检查。最后一条命令还需要 Python 和同一固件的文件，请替换占位路径。
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:lintDebug
 $src = 'app/src/main/java/io/github/aiexile/flykit'
 javac --release 17 -encoding UTF-8 -d build/checks "$src/Swipe.java" "$src/IconCrop.java" checks/SwipeCheck.java
 java -cp build/checks io.github.aiexile.flykit.SwipeCheck
-python checks/check_apk.py app/build/outputs/apk/debug/app-debug.apk '<目标固件的 SystemUI.apk 路径>' '<目标固件的 oplus-services.jar 路径>'
+python checks/check_apk.py app/build/outputs/apk/debug/app-debug.apk '<目标固件的 SystemUI.apk 路径>' '<目标固件的 oplus-services.jar 路径>' '<目标固件的 services.jar 路径>'
 ```
 
-静态检查只验证清单、类名和固件引用。真机行为需要单独验证。
+只提供 SystemUI.apk 时会跳过系统框架检查。提供 oplus-services.jar 后可检查迷你窗和缩放，如有 services.jar 可进一步核对 Task 相关接口。缺少必要引用时脚本会列出受影响的功能并返回非零值。可选接口缺失只提示警告。静态检查只验证清单、类名和固件引用，真机行为需要单独验证。
 
 ## 真机验证
 
@@ -105,6 +111,12 @@ python checks/check_apk.py app/build/outputs/apk/debug/app-debug.apk '<目标固
 - 双击模式使用 [OutsideDoubleTap](../app/src/main/java/io/github/aiexile/flykit/OutsideDoubleTap.java) 独立监听主屏幕输入，不添加拦截窗口。首次点击导致焦点转移到下层时，只要原小窗仍然可见且处于普通状态，就继续跟踪。第二次按下符合时间和距离条件时调用 `pilferPointers()`，抬起后确认是点击才关闭。第一下会传给下层，第二下的拦截取决于分发时序。第二下改为拖动时不会关闭小窗，但该次触摸可能已被接管。
 
 真机验证时，在 FlyKit「功能」页用小窗打开计算器。单击模式下，点「设置」应只关闭计算器。双击模式下，点「设置」应切换页面并保留计算器，从小窗下方上滑应滚动列表。再双击「功能」应切换页面并关闭计算器。重复测试移动、缩放、切换焦点、输入法和熄屏解锁。关闭功能或收起计算器后，用 `adb shell dumpsys input` 确认 `FlyKit.Outside` 和 `FlyKit.OutsideDouble` 均已移除。
+
+### 长按迷你窗
+
+系统框架中的 MiniController 监听 FlexibleCaptionView 的单指长按。MiniNative 通过 FlexibleWindowAnimator 缩放原始任务，MiniResize 在回弹动画结束后核对任务位置、尺寸和比例，再同步迷你窗信息。仅菜单显示期间添加 FlyKit.MiniMenu。
+
+用计算器从普通小窗缩成迷你窗，确认短按仍恢复、拖动不弹菜单。长按后松手点缩放，检查只有一个真实窗口，拖动后再长按缩回，重复两次。检查旋转、应用退出和快速切换任务。用媒体应用确认静音及恢复，切回普通小窗后声音应恢复。菜单退出后用 `adb shell dumpsys window windows` 确认没有 FlyKit.MiniMenu 和 FlyKit.MiniPreview。
 
 ### 小窗缩放
 

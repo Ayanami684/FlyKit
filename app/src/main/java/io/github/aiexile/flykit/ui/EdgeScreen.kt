@@ -44,6 +44,7 @@ import com.itos.coui.shape.CouiShape
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
+import io.github.aiexile.flykit.Capability
 import io.github.aiexile.flykit.CornerRadii
 import io.github.aiexile.flykit.EdgeSettings
 import io.github.aiexile.flykit.R
@@ -65,7 +66,9 @@ internal fun EdgeScreen(
     restartScope: () -> Unit,
 ) {
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Framework.refresh() }
+    val resolver = LocalContext.current.contentResolver
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Framework.check(resolver) }
+    val unsupported = Framework.hooks[Capability.Gesture] == false
     val dismiss = { panel = null }
     val self = LocalContext.current.packageName
     val app = LocalContext.current.applicationContext
@@ -100,12 +103,12 @@ internal fun EdgeScreen(
                         Group {
                             FeatureSwitch(
                                 title = "启用侧滑小窗",
-                                summary = "从屏幕下角向内斜滑",
+                                summary = if (unsupported) "当前固件的手势接口不可用" else "从屏幕下角向内斜滑",
                                 icon = ImageVector.vectorResource(R.drawable.ic_floating_window),
                                 checked = settings.enabled,
                                 first = true, last = true,
                                 destination = DetailPage.Enable,
-                                onChange = { enabled ->
+                                onChange = if (unsupported && !settings.enabled) null else { enabled ->
                                     if (enabled && available == 0) open(DetailPage.Enable)
                                     else save(settings.copy(enabled = enabled))
                                 },
@@ -175,7 +178,7 @@ internal fun EdgeScreen(
                     )
                     Panel.Help -> CouiAlertDialog(
                         visible = true, title = "使用说明",
-                        message = "在 LSPosed 中启用模块，进入 FlyKit「设置」申请「侧滑手势与小窗关闭作用域」，授权后重启系统界面。\n\n在「系统小窗」中可选择单击或双击小窗外部关闭。单击关闭时会拦截小窗外的触摸。双击关闭时，单击和滑动可操作下层应用，双击的第一下也会传给下层。\n\n要禁用小窗左右边缘缩放，还需申请小窗缩放作用域，授权后软重启 Android。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n在应用内从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n在桌面、最近任务、系统通话界面、分屏、游戏模式和游戏应用中，手势自动停用。展开通知栏或控制中心时也会停用。小窗和工具支持情况由系统决定。",
+                        message = "在 LSPosed 中启用模块，进入 FlyKit「设置」申请「侧滑手势与小窗关闭作用域」，授权后重启系统界面。\n\n在「系统小窗」中可选择单击或双击小窗外部关闭。单击关闭时会拦截小窗外的触摸。双击关闭时，单击和滑动可操作下层应用，双击的第一下也会传给下层。\n\n要使用长按迷你窗或禁用小窗左右边缘缩放，还需申请迷你窗与小窗缩放作用域，授权后软重启 Android。开启后仍可拖动两个下角调整大小。\n\n在「轮盘快捷项」中选择工具和应用，长按图标拖动排序。修改自动保存。\n\n在应用内从下角向内斜滑，滑到图标后松手，或松手后点选。点「更多」搜索工具和应用，点「编辑」增删轮盘快捷项，点「完成」保存。\n\n在桌面、最近任务、系统通话界面、分屏、游戏模式和游戏应用中，手势自动停用。展开通知栏或控制中心时也会停用。小窗和工具支持情况由系统决定。",
                         confirmText = "知道了", onConfirm = dismiss, onDismiss = dismiss,
                     )
                     Panel.Exclusions -> ExclusionPicker(

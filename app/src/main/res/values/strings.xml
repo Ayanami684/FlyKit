@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">FlyKit</string>
-    <string name="description">为 ColorOS 适配 Flyme 的小窗手势以及部分小窗扩展功能。</string>
+    <string name="description">为 ColorOS 17 适配 Flyme 小窗手势，支持点击外部关闭小窗、长按迷你窗静音或缩放。</string>
 </resources>

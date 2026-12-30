@@ -1,5 +1,6 @@
 package io.github.aiexile.flykit.ui
 
+import android.content.ContentResolver
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,29 @@ internal object Framework : XposedServiceHelper.OnServiceListener {
     private val main = MainScope()
     private var query: Job? = null
     private var request: Job? = null
+    private var probe: Job? = null
+    var checking by mutableStateOf(false)
+        private set
+    var hooks by mutableStateOf(ScopeDiagnostics.Results())
+        private set
+
+    fun check(resolver: ContentResolver) {
+        refresh()
+        probe?.cancel()
+        checking = true
+        hooks = ScopeDiagnostics.Results()
+        probe = main.launch {
+            try {
+                hooks = ScopeDiagnostics.check(resolver)
+            } catch (e: RuntimeException) {
+                ensureActive()
+                Log.w("FlyKit", "Cannot query hooks", e)
+            } finally {
+                ensureActive()
+                checking = false
+            }
+        }
+    }
     var service by mutableStateOf<XposedService?>(null)
         private set
     var description by mutableStateOf<String?>(null)

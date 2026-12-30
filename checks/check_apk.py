@@ -6,8 +6,9 @@ import sys
 from zipfile import ZipFile
 
 
-def inspect(apk):
+def inspect(apk, extra=()):
     classes, methods, fields, strings = set(), set(), set(), set()
+    names = set(extra) | METHODS.keys() | FIELDS.keys()
     with ZipFile(apk) as z:
         for name in z.namelist():
             if not re.fullmatch(r"classes\d*\.dex", name):
@@ -32,10 +33,10 @@ def inspect(apk):
                 params = "".join(t[h(args+4+2*j)] for j in range(u(args))) if args else ""
                 return t[h(p)]+"."+s[u(p+4)]+"("+params+")"+t[u(proto+4)]
             for i in range(u(88)):
-                if s[u(u(92)+8*i+4)] in METHODS:
+                if s[u(u(92)+8*i+4)] in names:
                     methods.add(signature(i))
             for p in range(u(84), u(84)+u(80)*8, 8):
-                if s[u(p+4)] in FIELDS:
+                if s[u(p+4)] in names:
                     fields.add(t[h(p)]+"."+s[u(p+4)]+":"+t[h(p+2)])
     return classes, methods, fields, strings
 
@@ -105,8 +106,8 @@ def check(ok, name):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4):
-        raise SystemExit("Usage: python checks/check_apk.py module.apk SystemUI.apk [oplus-services.jar]")
+    if len(sys.argv) not in (3, 4, 5):
+        raise SystemExit("Usage: python checks/check_apk.py module.apk SystemUI.apk [oplus-services.jar [services.jar]]")
     with ZipFile(sys.argv[1]) as archive:
         def meta(name):
             return archive.read("META-INF/xposed/"+name).decode().strip()
@@ -126,6 +127,13 @@ if __name__ == "__main__":
     for name in ["SettingsActivity", "ConfigProvider", "MoreMenu", "SidebarTool", "ui/IrisPagesKt",
                  "GestureTrace", "GestureReport", "LogExport", "MenuWindow", "MoreMenuContent",
                  "MenuGrid", "MenuTile"]:
+        check("Lio/github/aiexile/flykit/"+name+";" in classes, name)
+    check("Lio/github/aiexile/flykit/MiniPreview;" not in classes and "FlyKit.MiniPreview" not in strings,
+          "no mirror preview window")
+    for value in ("miniLongPress", "FlyKit.MiniMenu", "startBottomHandleReboundTaskSpringAnim",
+                  "mTaskIdToReboundSet", "markVisibleBoundsManuallyChanged", "updateTaskExtraInfo"):
+        check(value in strings, value)
+    for name in ("RomAccess", "HookReport", "MiniNative", "MiniResize"):
         check("Lio/github/aiexile/flykit/"+name+";" in classes, name)
     check("Landroidx/recyclerview/widget/RecyclerView;" in classes, "menu RecyclerView")
     check("Lio/github/aiexile/flykit/MenuContext;" not in classes, "obsolete menu resource wrapper")
@@ -150,26 +158,98 @@ if __name__ == "__main__":
                  HANDLER[1:-1].replace("/","."), LISTENER[1:-1].replace("/","."), INJECTOR[1:-1].replace("/",".")]:
         check(name in strings, name)
     print("Module metadata, entry class, scope and reflection names OK")
+    errors = []
+
+    def group(title, available, required, optional=False):
+        """A tuple denotes alternative signatures. Report all gaps in one invocation."""
+        missing = []
+        for item in required:
+            candidates = (item,) if isinstance(item, str) else item
+            if not any(value in available for value in candidates):
+                missing.append(" | ".join(candidates))
+        label = "WARN" if optional else "MISSING"
+        print(f"[{label if missing else 'OK'}] {title}")
+        for item in missing:
+            print("  "+item)
+        if missing and not optional:
+            errors.append(title)
+
     classes, methods, fields, strings = inspect(sys.argv[2])
-    for cls in (DETECTOR,HANDLER,COMPAT,LISTENER,RECEIVER,ZONES,INJECTOR,GAME,GAME_BASE,FLEX_TASK,FLEX_UTILS):
-        check(cls in classes, cls)
-    check(FLEX_TASK+".mContext:Landroid/content/Context;" in fields, "FlexibleTaskManager context")
-    check("notify_event_async" in strings, "native small-window menu event")
-    signatures = [*METHODS.values(), RECEIVER+".dispose()V", SPLIT+".getInstance()"+SPLIT]
-    for method in signatures:
-        check(method in methods, method)
-    for name, ty in FIELDS.items():
-        check(OWNERS.get(name,DETECTOR)+"."+name+":"+ty in fields, name)
-    check("extra_window_mode" in strings, "extra_window_mode")
-    print(f"SystemUI gesture, split and zoom references OK ({len(signatures)} methods, {len(FIELDS)} fields)")
-    if len(sys.argv) == 4:
-        METHODS["updateTouchRegionInFlexible"] = REGIONS+".updateTouchRegionInFlexible(IIZF"+CAPTION+"Z)V"
-        FIELDS.update(dict.fromkeys(SIDE_FIELDS, "Landroid/graphics/Rect;"))
-        classes, methods, fields, _ = inspect(sys.argv[3])
-        for cls in (CAPTION, REGIONS, TASK_CAPTION):
-            check(cls in classes, cls)
-        check(METHODS["updateTouchRegionInFlexible"] in methods, "caption region builder")
-        for name in SIDE_FIELDS:
-            check(REGIONS+"."+name+":"+FIELDS[name] in fields, name)
-        print("ColorOS system_server side resize references OK (6 rectangles)")
-    print("Static check only. Runtime permissions, gesture dispatch and window creation are untested.")
+    ui = classes | methods | fields | strings
+
+    def refs(method_names, field_names):
+        return ([METHODS[name] for name in method_names.split()] +
+                [OWNERS.get(name, DETECTOR)+"."+name+":"+FIELDS[name] for name in field_names.split()])
+
+    group("SystemUI / corner gesture", ui, [DETECTOR, HANDLER, COMPAT] + refs(
+        "onMotionEventImpl shouldRespondToGesture pilferPointers",
+        "mContext mDisplaySize mIsBackGestureAllowed mDisabledForQuickstep mPipExcludedBounds "
+        "inputMonitorCompat mInputMonitor"))
+    group("SystemUI / zoom launch", ui, ["extra_window_mode"] +
+          refs("getInstance startZoomWindow isSupportZoomMode getCurrentUser", ""))
+    group("SystemUI / outside tap", ui, [FLEX_TASK, FLEX_UTILS, "notify_event_async",
+          FLEX_TASK+".mContext:Landroid/content/Context;"] + refs(
+        "onFlexibleTaskAppeared onFlexibleTaskChanged onFlexibleTaskVanished getFlexibleTaskScaleBounds "
+        "getFlexibleTaskState notifyFlexibleTaskEvent getCurrentUser",
+        "userId isFocused displayId FLEXIBLE_DEFAULT_STATE FLEXIBLE_TASK_CLOSE_EVENT"))
+    group("SystemUI / double tap and inner corner monitor", ui, [COMPAT, LISTENER, RECEIVER,
+          RECEIVER+".dispose()V"] + refs("getInputReceiver onInputEvent <init> dispose", ""))
+    group("SystemUI / optional navigation and policy helpers", ui, [ZONES, INJECTOR, GAME, GAME_BASE,
+          SPLIT+".getInstance()"+SPLIT] + refs(
+        "getSideGestureAreaWidthLeft getSideGestureAreaWidthRight getBottomGestureAreaHeight "
+        "setBatchingEnabled setIsBackGestureAllowed notifyInjectEvent isInSplitScreenMode",
+        "mSideGestureConfiguration mDisplayId mGestureUIHandler mSysUiFlags topActivityType INSTANCE isInGameMode"),
+        optional=True)
+
+    if len(sys.argv) >= 4:
+        task, ext, wrapper = (WM+n+";" for n in ("Task", "ITaskExt", "ITaskWrapper"))
+        controller, animator, manager = (WM+n+";" for n in
+            ("FlexibleTaskController", "FlexibleWindowAnimator", "IOplusFlexibleInfoManager"))
+        rect = "Landroid/graphics/Rect;"
+        names = SIDE_FIELDS | set("""
+            updateTouchRegionInFlexible mTask dispatchTouchEvent isMiniZoomState releaseFlexibleTaskCaptionView
+            mFlexibleTaskController getAnimator getInOrientationChanging getFlexibleInfoManager updateTaskExtraInfo
+            markVisibleBoundsManuallyChanged startBottomHandleReboundTaskSpringAnim mTaskIdToReboundSet
+            getScale getCurrentScale getAdjustedScale mScale mCurrentScale mAdjustedScale getFlexibleZoomState
+            mFlexibleZoomState getExtImpl getWrapper getBounds isVisible getDisplayId mUserId mTaskId
+            effectiveUid getEffectiveUid
+        """.split())
+        classes, methods, fields, _ = inspect(sys.argv[3], names)
+        server = classes | methods | fields
+        group("system_server / side resize", server, [CAPTION, REGIONS, TASK_CAPTION,
+              REGIONS+".updateTouchRegionInFlexible(IIZF"+CAPTION+"Z)V"] +
+              [REGIONS+"."+field+":"+rect for field in sorted(SIDE_FIELDS)])
+        group("system_server / caption release (optional)", server, [
+            (CAPTION+".releaseFlexibleTaskCaptionView("+task+")V",
+             CAPTION+".releaseFlexibleTaskCaptionView("+task+"Ljava/lang/String;)V")], optional=True)
+        group("system_server / native mini resize", server, [controller, animator, manager,
+            CAPTION+".mFlexibleTaskController:"+controller,
+            controller+".getAnimator()"+animator,
+            controller+".getInOrientationChanging()Z",
+            controller+".getFlexibleInfoManager("+task+")"+manager,
+            controller+".updateTaskExtraInfo("+task+"I"+rect+rect+"F)V",
+            manager+".markVisibleBoundsManuallyChanged(Z)V",
+            animator+".startBottomHandleReboundTaskSpringAnim("+rect+rect+task+"FII)Z",
+            tuple(animator+".mTaskIdToReboundSet:Ljava/util/"+name+";" for name in
+                  ("concurrent/ConcurrentHashMap", "concurrent/ConcurrentMap", "Map", "HashMap"))])
+        if len(sys.argv) == 5:
+            classes, methods, fields, _ = inspect(sys.argv[4], names)
+            server.update(classes | methods | fields)
+        else:
+            print("[NOTE] No services.jar. Task checks use vendor references only.")
+        group("system_server / mini long press", server, [CAPTION, CAPTION+".mTask:"+task,
+            CAPTION+".dispatchTouchEvent(Landroid/view/MotionEvent;)Z",
+            (CAPTION+".isMiniZoomState()Z", ext+".getFlexibleZoomState()I", ext+".mFlexibleZoomState:I"),
+            task+".mTaskId:I", task+".mUserId:I", task+".getWrapper()"+wrapper, wrapper+".getExtImpl()"+ext,
+            tuple(ext+"."+name for name in ("getScale()F", "getCurrentScale()F", "getAdjustedScale()F",
+                                            "mScale:F", "mCurrentScale:F", "mAdjustedScale:F")),
+            *[tuple(WM+owner+";."+name for owner in
+                    ("Task", "TaskFragment", "WindowContainer", "ConfigurationContainer"))
+              for name in ("getBounds()"+rect, "isVisible()Z", "getDisplayId()I")]])
+        group("system_server / mini audio target (player API requires runtime check)", server,
+              [(task+".effectiveUid:I", task+".getEffectiveUid()I")])
+    else:
+        print("[SKIP] system_server requires oplus-services.jar from the same firmware.")
+    print("Static references only. Device permissions, hook installation and behavior require runtime checks.")
+    if errors:
+        raise SystemExit("Missing required references in: " + ", ".join(errors))

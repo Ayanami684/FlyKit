@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.vectorResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.itos.coui.layout.Divider
+import io.github.aiexile.flykit.Capability
 import io.github.aiexile.flykit.OutsideDismiss
 import io.github.aiexile.flykit.R
 import io.github.aiexile.flykit.SideResize
@@ -56,6 +57,9 @@ internal fun WindowSettings() {
             Log.w("FlyKit", "Cannot read window settings", error)
         }
     }
+    val hooks = Framework.hooks
+    val outsideMissing = hooks[Capability.Outside] == false
+    val sideMissing = hooks[Capability.Side] == false
     val store = prefs
     fun save(edit: SharedPreferences.Editor.() -> Unit, onSaved: () -> Unit) {
         if (store == null || saving) return
@@ -74,15 +78,16 @@ internal fun WindowSettings() {
         summary = when {
             store == null -> "请在 LSPosed 中启用 FlyKit"
             systemUi != true -> "${modes[mode]} · 请在「设置」中授权系统界面并重启系统界面"
+            outsideMissing -> "当前固件的小窗关闭接口不可用"
             mode == 0 -> "关闭"
             mode == 2 -> "双击关闭 · 单击和滑动可操作下层应用"
             else -> "${modes[mode]} · 小窗外的触摸不会传给下层应用"
         },
         current = mode.toString(),
-        options = modes.mapIndexed { i, label -> i.toString() to label },
+        options = modes.mapIndexed { i, label -> i.toString() to label }.let { if (outsideMissing) it.take(1) else it },
         icon = ImageVector.vectorResource(R.drawable.ic_outside_tap),
         first = true,
-        enabled = store != null && !saving,
+        enabled = store != null && !saving && (!outsideMissing || mode != 0),
         onSelect = { value ->
             val selected = value.toInt()
             save({ putInt(OutsideDismiss.KEY, selected) }) { mode = selected }
@@ -93,12 +98,16 @@ internal fun WindowSettings() {
         title = "长按迷你窗",
         summary = when {
             store == null -> "请在 LSPosed 中启用 FlyKit"
-            systemUi != true -> "请在「设置」中授权系统界面并重启系统界面"
-            else -> "切换应用静音，或放大、缩小迷你窗"
+            scoped == null -> "请在「设置」中检查系统框架作用域"
+            !scoped -> "请在「设置」中申请系统框架作用域并软重启"
+            hooks.noMenuActions -> "当前固件的迷你窗接口不可用"
+            hooks[Capability.Audio] == false -> "仅支持放大、缩小原生迷你窗"
+            hooks[Capability.Resize] == false -> "仅支持切换应用静音"
+            else -> "切换应用静音，或放大、缩小原生迷你窗"
         },
         icon = ImageVector.vectorResource(R.drawable.ic_floating_window),
         checked = miniMenu,
-        onChange = if (store == null || saving) null else { value ->
+        onChange = if (store == null || saving || (hooks.noMenuActions && !miniMenu)) null else { value ->
             save({ putBoolean(OutsideDismiss.MINI_MENU, value) }) { miniMenu = value }
         },
     )
@@ -109,11 +118,12 @@ internal fun WindowSettings() {
             store == null -> "请在 LSPosed 中启用 FlyKit"
             scoped == null -> "请在「设置」中检查系统框架作用域"
             !scoped -> "请在「设置」中申请系统框架作用域并软重启"
+            sideMissing -> "当前固件的边缘缩放接口不可用"
             else -> "保留左右下角缩放，重新打开小窗生效"
         },
         icon = ImageVector.vectorResource(R.drawable.ic_resize_sides),
         checked = checked, last = true,
-        onChange = if (store == null || saving) null else { value ->
+        onChange = if (store == null || saving || (sideMissing && !checked)) null else { value ->
             save({ putBoolean(SideResize.KEY, value) }) { checked = value }
         },
     )
