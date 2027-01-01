@@ -10,7 +10,9 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.MotionEvent.*
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.WindowMetrics
 import android.view.inspector.WindowInspector
 import com.android.systemui.shared.system.InputMonitorCompat
 import com.oplus.flexibletask.utils.FlexibleUtils
@@ -118,6 +120,49 @@ class OutsideTapTest {
         assertEquals(1, input.mInputMonitor.claims)
         assertEquals(0, closes)
         send(ACTION_UP, 230, 280, 44f)
+        assertEquals(1, closes)
+    }
+
+    @Test fun landscapeTypingNeverClaimsAndBreaksThePendingDoubleTap() {
+        val screen = Rect(0, 0, 800, 400)
+        var ime = false
+        monitor = OutsideDoubleTap(RuntimeEnvironment.getApplication(), javaClass.classLoader, listOf(bounds), {
+            val insets = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, if (ime) 32 else 0))
+                .setVisible(WindowInsets.Type.ime(), ime).build()
+            WindowMetrics(screen, insets, 1f)
+        }) { closes++ }
+        val input = requireNotNull(InputMonitorCompat.active)
+        tap(100)
+        ime = true
+        tap(160)
+        tap(220)
+        ime = false
+        tap(280)
+        assertEquals(0, input.mInputMonitor.claims)
+        assertEquals(0, closes)
+        tap(360)
+        assertEquals(1, input.mInputMonitor.claims)
+        assertEquals(1, closes)
+    }
+
+    @Test fun floatingImeWithZeroInsetsIsProtectedButDockedPortraitKeepsOutsideTaps() {
+        var bottom = 0
+        monitor = OutsideDoubleTap(RuntimeEnvironment.getApplication(), javaClass.classLoader, listOf(bounds), {
+            val insets = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, bottom))
+                .setVisible(WindowInsets.Type.ime(), true).build()
+            WindowMetrics(Rect(0, 0, 400, 800), insets, 1f)
+        }) { closes++ }
+        val input = requireNotNull(InputMonitorCompat.active)
+        tap(100)
+        tap(180)
+        assertEquals(0, input.mInputMonitor.claims)
+        assertEquals(0, closes)
+        bottom = 260
+        tap(260)
+        tap(340)
+        assertEquals(1, input.mInputMonitor.claims)
         assertEquals(1, closes)
     }
 

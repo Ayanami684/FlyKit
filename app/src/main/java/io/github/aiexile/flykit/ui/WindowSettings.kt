@@ -80,7 +80,7 @@ internal fun WindowSettings() {
             systemUi != true -> "${modes[mode]} · 请在「设置」中授权系统界面并重启系统界面"
             outsideMissing -> "当前固件的小窗关闭接口不可用"
             mode == 0 -> "关闭"
-            mode == 2 -> "双击关闭 · 单击和滑动可操作下层应用"
+            mode == 2 -> "双击关闭 · 单击和滑动可操作下层应用，横屏打字时暂停双击关闭"
             else -> "${modes[mode]} · 小窗外的触摸不会传给下层应用"
         },
         current = mode.toString(),

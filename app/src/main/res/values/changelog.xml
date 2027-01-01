@@ -1,4 +1,4 @@
 <resources>
-    <string name="changelog_version" translatable="false">0.7.12</string>
-    <string name="changelog">• 新增单击或双击小窗外部关闭，可在「功能 → 系统小窗」选择。\n\n• 长按迷你窗可切换应用静音，或通过 ColorOS 原生动画放大、缩小。放大后支持拖动，单击可恢复普通小窗。\n\n• 新增「设置 → 功能兼容性」，分别显示各项功能的挂载和接口状态。不同固件可用的功能可能不同。\n\n• 适用于 ColorOS 17（Android 17）。使用长按迷你窗需授权「系统框架」，升级后请软重启 Android。</string>
+    <string name="changelog_version" translatable="false">0.7.13</string>
+    <string name="changelog">• 新增「Flyme 经典」和「FlyKit 灵动」两种轮盘动效，可在「功能 → 轮盘 → 动效风格」预览和切换。默认使用灵动版，按住滑回屏幕角可收起轮盘，再向外滑即可重新展开。\n\n• 改善从其他模块重启系统界面后轮盘失效的问题。手势初始化、配置读取或角落监听暂时失败时，FlyKit 会自动重试。\n\n• 减少悬浮键盘打字时的双击误触。横屏显示键盘时暂停双击关闭小窗，收起键盘后自动恢复。\n\n• 升级后请打开一次 FlyKit，再重启系统界面。</string>
 </resources>

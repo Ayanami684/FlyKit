@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.aiexile.flykit"
         minSdk = 37
         targetSdk = 37
-        versionCode = 25
-        versionName = "0.7.12"
+        versionCode = 26
+        versionName = "0.7.13"
     }
     buildTypes.getByName("debug").isDebuggable = false
     // Opt in only for a sideloadable test release. Do not use the debug key for distribution.

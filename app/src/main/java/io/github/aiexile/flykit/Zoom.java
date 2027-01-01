@@ -55,18 +55,39 @@ final class Zoom {
                   boolean closeOnRelease, WheelStyle wheelStyle, String stored) {}
     volatile Config config;
     volatile MenuCache menuCache = new MenuCache(this);
-    volatile long lastLoad;
+    private static final long[] RETRY_MS = {1000, 3000, 8000, 16000};
+    private int retries;
+    private volatile long lastLoad;
+    private volatile boolean selectionDisabled;
+
+    void refreshIfMissing() {
+        if (config == null && !selectionDisabled && SystemClock.uptimeMillis() - lastLoad >= 3000
+                && !worker.hasCallbacks(retry) && unlocked()) refresh();
+    }
 
     void refresh() {
         lastLoad = SystemClock.uptimeMillis();
         worker.removeCallbacks(load);
         worker.post(load);
     }
-    private final Runnable load = this::loadConfig;
+    private final Runnable load = () -> {
+        retries = 0;
+        loadConfig();
+    };
+    private final Runnable retry = this::loadConfig;
 
     private void loadConfig() {
+        worker.removeCallbacks(retry);
+        lastLoad = SystemClock.uptimeMillis();
+        selectionDisabled = false;
         try (var rows = context.getContentResolver().query(ConfigProvider.URI, null, null, null, null)) {
-            if (rows == null || !rows.moveToFirst()) { config=null; Log.i(TAG,"No enabled selection"); return; }
+            // A missing provider is transient. An empty cursor is the user's off switch.
+            if (rows == null) { config = null; return; }
+            if (!rows.moveToFirst()) {
+                selectionDisabled = true;
+                config = null;
+                return;
+            }
             int side = rows.getInt(0);
             if (side < 0 || side > 2) { config=null; return; }
             int blockedColumn=rows.getColumnIndex("excluded");
@@ -109,7 +130,15 @@ final class Zoom {
                     portraitOnly, closeOnRelease, WheelStyle.read(style < 0 ? null : rows.getString(style)), stored);
         } catch (Throwable error) { config=null; Log.w(TAG, "Configuration unavailable", error); }
         finally {
-            if (config == null) menuCache = new MenuCache(this);
+            if (config == null) {
+                menuCache = new MenuCache(this);
+                if (selectionDisabled) GestureTrace.navigation("wheel disabled in settings");
+                else if (retries < RETRY_MS.length) {
+                    long delay = RETRY_MS[retries++];
+                    GestureTrace.navigation("wheel config unavailable retryMs=" + delay);
+                    worker.postDelayed(retry, delay);
+                } else GestureTrace.navigation("wheel config retries exhausted");
+            } else GestureTrace.navigation("wheel config ready retries=" + retries);
             loaded.run();
         }
     }

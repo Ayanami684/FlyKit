@@ -122,7 +122,7 @@ class NativeMenuTest {
         assertEquals(listOf("demo.72"), actions)
     }
 
-    @Test fun saveReloadsWheelWithoutDismissingMenuAndSupportsSecondEdit() {
+    private fun registerSelectionProvider() {
         val provider = ConfigProvider()
         val authority = ConfigProvider.URI.authority!!
         provider.attachInfo(object : ContextWrapper(app) {
@@ -132,10 +132,58 @@ class NativeMenuTest {
         }, ProviderInfo().apply { this.authority = authority })
         shadowOf(provider).setCallingPackage(Zoom.HOST)
         ShadowContentResolver.registerProviderInternal(authority, provider)
+    }
+
+    private fun installScreenshotTool() {
         shadowOf(app.packageManager).installPackage(PackageInfo().apply {
             packageName = "com.oplus.screenshot"
             applicationInfo = ApplicationInfo().apply { packageName = "com.oplus.screenshot"; enabled = true }
         })
+    }
+
+    @Test fun coldStartRecoversAfterProviderAndShortcutsBecomeAvailableWithoutTouch() {
+        val worker = shadowOf(zoom.worker.looper)
+        zoom.config = null
+        zoom.refresh()
+        worker.idle()
+        assertNull(zoom.config)
+        registerSelectionProvider()
+        val store = app.getSharedPreferences(ConfigProvider.STORE, 0)
+        EdgeSettings(enabled = true, apps = listOf(SidebarTool.SHOT.id)).writeTo(store)
+        worker.idleFor(Duration.ofSeconds(1))
+        assertNull(zoom.config)
+        installScreenshotTool()
+        worker.idleFor(Duration.ofSeconds(3))
+        assertEquals(SidebarTool.SHOT.id, zoom.config?.stored)
+        val loaded = zoom.config
+        worker.idleFor(Duration.ofSeconds(30))
+        assertSame(loaded, zoom.config)
+    }
+
+    @Test fun disablingWheelCancelsPendingStartupRetry() {
+        registerSelectionProvider()
+        val store = app.getSharedPreferences(ConfigProvider.STORE, 0)
+        val enabled = EdgeSettings(enabled = true, apps = listOf(SidebarTool.SHOT.id))
+        val worker = shadowOf(zoom.worker.looper)
+        enabled.writeTo(store)
+        zoom.refresh()
+        worker.idle()
+        assertNull(zoom.config)
+        enabled.copy(enabled = false).writeTo(store)
+        zoom.refresh()
+        worker.idle()
+        installScreenshotTool()
+        enabled.writeTo(store)
+        worker.idleFor(Duration.ofSeconds(30))
+        assertNull(zoom.config)
+        zoom.refresh()
+        worker.idle()
+        assertEquals(SidebarTool.SHOT.id, zoom.config?.stored)
+    }
+
+    @Test fun saveReloadsWheelWithoutDismissingMenuAndSupportsSecondEdit() {
+        registerSelectionProvider()
+        installScreenshotTool()
         val store = app.getSharedPreferences(ConfigProvider.STORE, 0)
         val defaults = EdgeSettings.read(store, app.packageName)
         assertFalse(defaults.closeOnRelease)

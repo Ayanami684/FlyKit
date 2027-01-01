@@ -31,6 +31,8 @@ public final class EdgeModule extends XposedModule {
     private Invoker<?, Method> original;
     private ClassLoader loader;
     private volatile Controller controller;
+    private int preparationFailures;
+    private long nextPreparation;
     private record Claim(int device, long time, GestureTrace trace) {}
     private volatile Claim cornerClaim;
 
@@ -204,7 +206,35 @@ public final class EdgeModule extends XposedModule {
     }
 
     private void prepare(Object target) throws ReflectiveOperationException {
-        if (controller==null) controller=new Controller((Context)context.get(target));
+        if (controller==null) {
+            if (SystemClock.uptimeMillis() < nextPreparation) return;
+            Controller candidate;
+            try {
+                candidate = new Controller((Context)context.get(target));
+            } catch (RuntimeException | ReflectiveOperationException error) {
+                // During a restart the first navigation DOWN may precede the app or Zoom service.
+                // Retry only construction, before any receivers or observers have been registered.
+                if (++preparationFailures > 3) throw error;
+                long delay = 1000L << (preparationFailures - 1);
+                nextPreparation = SystemClock.uptimeMillis() + delay;
+                GestureTrace.navigation("wheel init retryMs=" + delay + " " + error.getClass().getSimpleName());
+                new Handler(Looper.myLooper()).postDelayed(() -> {
+                    try {
+                        if (!disabled && controller==null && backEnabled!=null && backEnabled.getBoolean(target))
+                            prepare(target);
+                    } catch (Throwable e) { Log.w(Zoom.TAG, "Gesture preparation", e); }
+                }, delay);
+                return;
+            }
+            controller = candidate;
+            try {
+                candidate.start();
+            } catch (RuntimeException | LinkageError error) {
+                // A partially registered controller must never be registered again.
+                fail(error);
+                return;
+            }
+        }
         if (controller.handler.getLooper()!=Looper.myLooper()) return;
         controller.primary=target;
         controller.syncCorners();
@@ -232,7 +262,7 @@ public final class EdgeModule extends XposedModule {
                     && (Integer)displayId.invoke(e)==Display.DEFAULT_DISPLAY && (controller==null || controller.primary!=target)) {
                 prepare(target);
             }
-            if (controller != null && controller.handler.getLooper() == Looper.myLooper()) {
+            if (!disabled && controller != null && controller.handler.getLooper() == Looper.myLooper()) {
                 controller.observe(target, e, (Map<?, ?>) chain.getArg(1), streamTime);
             }
         } catch (Throwable t) { fail(t); }
@@ -241,6 +271,7 @@ public final class EdgeModule extends XposedModule {
 
     private void fail(Throwable t) {
         disabled = true;
+        GestureTrace.navigation("gesture disabled " + t.getClass().getSimpleName());
         if (controller != null && controller.trace != null)
             controller.trace.mark("error " + t.getClass().getSimpleName());
         if (controller != null) controller.suspend();
@@ -274,6 +305,8 @@ public final class EdgeModule extends XposedModule {
             else clear("timeout");
         };
         private final Runnable retryCorners = this::syncCorners;
+        private int inputFailures;
+        private final Runnable retryInput = this::syncCorners;
 
         Controller(Context c) throws ReflectiveOperationException {
             app = c.getApplicationContext();
@@ -281,9 +314,29 @@ public final class EdgeModule extends XposedModule {
             radii = CornerRadii.read(app);
             policy = new GesturePolicy(app,loader);
             zoom = new Zoom(app, loader, () -> handler.post(this::syncCorners));
-            app.getContentResolver().registerContentObserver(ConfigProvider.URI, false, new ContentObserver(handler) {
-                @Override public void onChange(boolean self) { suspend("config changed"); zoom.config = null; zoom.refresh(); }
-            });
+        }
+
+        private void watchConfig(int attempt) {
+            if (disabled) return;
+            try {
+                app.getContentResolver().registerContentObserver(ConfigProvider.URI, false, new ContentObserver(handler) {
+                    @Override public void onChange(boolean self) {
+                        suspend("config changed");
+                        zoom.config = null;
+                        zoom.refresh();
+                    }
+                });
+            } catch (RuntimeException error) {
+                if (attempt >= 4) { fail(error); return; }
+                GestureTrace.navigation("wheel observer unavailable " + error.getClass().getSimpleName());
+                handler.postDelayed(() -> watchConfig(attempt + 1), 1000L << attempt);
+                return;
+            }
+            // Re-read changes we may have missed before the observer could attach.
+            if (app.getSystemService(UserManager.class).isUserUnlocked()) zoom.refresh();
+        }
+
+        void start() {
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
             filter.addAction(Intent.ACTION_USER_UNLOCKED);
@@ -298,7 +351,7 @@ public final class EdgeModule extends XposedModule {
                         return;
                     }
                     if (Intent.ACTION_USER_PRESENT.equals(i.getAction()) || Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
-                        if (zoom.config==null) zoom.refresh();
+                        zoom.refreshIfMissing();
                         syncCorners();
                         // Keyguard may stay locked for a few frames after USER_PRESENT.
                         handler.removeCallbacks(retryCorners);
@@ -328,13 +381,7 @@ public final class EdgeModule extends XposedModule {
                 }
             }, packages, null, handler, Context.RECEIVER_NOT_EXPORTED);
             watchKeyguard();
-            if (app.getSystemService(UserManager.class).isUserUnlocked()) {
-                zoom.refresh();
-                // During SystemUI startup a provider may not be ready on the first attempt.
-                handler.postDelayed(() -> {
-                    if (!disabled && zoom.config==null && zoom.unlocked()) zoom.refresh();
-                },2500);
-            }
+            watchConfig(0);
         }
 
         // A SystemUI restart can keep Keyguard up past the USER_PRESENT retry.
@@ -347,7 +394,10 @@ public final class EdgeModule extends XposedModule {
                 app.getSystemService(KeyguardManager.class).addKeyguardLockedStateListener(handler::post, locked -> {
                     if (disabled) return;
                     if (locked) suspend();
-                    else syncCorners();
+                    else {
+                        zoom.refreshIfMissing();
+                        syncCorners();
+                    }
                 });
             } catch (RuntimeException e) {
                 Log.w(Zoom.TAG,"Using screen broadcasts for corner input",e);
@@ -358,6 +408,8 @@ public final class EdgeModule extends XposedModule {
 
         void suspend(String reason) {
             handler.removeCallbacks(retryCorners);
+            handler.removeCallbacks(retryInput);
+            inputFailures=0;
             clear(reason);
             if (corners!=null) corners.close();
             corners=null;
@@ -371,15 +423,26 @@ public final class EdgeModule extends XposedModule {
                     return;
                 }
                 zoom.menuCache.warm();
-                if (corners==null && bottomHeight!=null && !unavailable) {
+                if (corners==null && bottomHeight!=null && !unavailable && !handler.hasCallbacks(retryInput)) {
                     corners=new CornerInput(monitorCompat.getType(),this::onInterior);
+                    inputFailures=0;
+                    GestureTrace.navigation("inner corners ready");
                     Log.i(Zoom.TAG,"Inner corners ready");
                 }
-            } catch (Throwable t) { noInterior(t); }
+            } catch (Throwable t) {
+                if (corners==null && !unavailable && inputFailures < 3) {
+                    if (!handler.hasCallbacks(retryInput)) {
+                        long delay = 1000L << inputFailures++;
+                        GestureTrace.navigation("inner corners retryMs=" + delay + " " + t.getClass().getSimpleName());
+                        handler.postDelayed(retryInput, delay);
+                    }
+                } else noInterior(t);
+            }
         }
 
         private void noInterior(Throwable t) {
             unavailable=true;
+            GestureTrace.navigation("inner corners unavailable " + t.getClass().getSimpleName());
             if (interior) clear("interior receiver unavailable");
             handler.post(() -> {
                 if (corners!=null) corners.close();
@@ -473,7 +536,7 @@ public final class EdgeModule extends XposedModule {
                         || (map!=null && !map.containsKey(Display.DEFAULT_DISPLAY))) return;
                 if (corners==null && zoom.config!=null && target==primary && !unavailable) syncCorners();
                 snapshot = zoom.config;
-                if (snapshot == null && SystemClock.uptimeMillis() - zoom.lastLoad > 3000) zoom.refresh();
+                if (snapshot == null) zoom.refreshIfMissing();
                 Point size = (Point) displaySize.get(target);
                 if (size == null) return;
                 density = app.getResources().getDisplayMetrics().density;
